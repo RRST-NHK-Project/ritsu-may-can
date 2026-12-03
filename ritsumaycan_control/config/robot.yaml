@@ -1,0 +1,81 @@
+# Ritsu may CAN の設定。配置・向き・速さ・ボタンはこのファイルだけで変える。
+# 【仮】は実機の配置が決まる前・動かす前に置いた値。
+# --symlink-install でビルドしてあれば、書き換えて起動し直すだけで効く。
+
+device_id: 211          # firmware/ritsumaycan_211/src/config.hpp の DEVICE_ID
+
+# ---------------- アクチュエータ ----------------
+damiao:
+  dm2325:
+    motor: 1            # config.hpp の DAMIAO_MOTORS の何行目か
+    label: DM2325       # 画面に出す名前。【仮】配置が決まったら「根本の回転」などに変える
+    use: true           # つないでいない時は false（返事を待たなくなる）
+    invert: false       # 【仮】向きを逆にする
+    max_vel: 3.0        # 【仮】[rad/s] スティックを倒し切った時の速さ（出力軸）
+    max_acc: 10.0       # 【仮】[rad/s^2] 速さの変わり方の上限
+    fw_max_vel: 10.0    # config.hpp の DAMIAO_MOTORS の3列目と同じ値
+    range: null         # 【仮】[最小, 最大] rad。原点からの角度。原点セットの後に効く。例: [-1.5, 1.5]
+  dm3519:
+    motor: 2
+    label: DM3519
+    use: true
+    invert: false
+    max_vel: 3.0
+    max_acc: 10.0
+    fw_max_vel: 10.0
+    range: null
+
+dc:
+  dc1:
+    port: 1             # 1 = ENC1 コネクタ、2 = ENC2 コネクタ
+    label: DC1
+    invert: false
+    duty: 30            # 【仮】[%] ボタンを押している間の出力
+  dc2:
+    port: 2
+    label: DC2
+    invert: false
+    duty: 30
+
+servo:
+  label: サーボ
+  positions: {open: 120, close: 90}   # 【仮】[度] ボタンを押すたびに左から順に切り替わる
+  start: open                          # 起動した時に向ける位置
+
+# ---------------- 手動操作 ----------------
+# スティック: left_x left_y right_x right_y（右・上が+）
+# ボタン: cross circle triangle square l1 l2 r2 l3 r3 up down left right
+# options = 始動と停止、share = 原点セット、r1 = 押している間だけ動く（deadman）で使うため割り当て不可
+controls:
+  dm2325: {stick: left_x}              # 【仮】
+  dm3519: {stick: right_y}             # 【仮】
+  dc1: {plus: up, minus: down}         # 【仮】
+  dc2: {plus: triangle, minus: cross}  # 【仮】
+  servo: {toggle: circle}
+
+# ---------------- 起動の種類（launch の mode:=） ----------------
+#   speed:        max_vel に掛ける割合
+#   deadman:      true なら R1 を押している間だけ動く
+#   require_zero: true なら、range か半自動の move を使う時に原点セットするまで始動しない
+#   sequences:    使ってよい半自動の名前
+modes:
+  chosei:  {speed: 0.3, deadman: true,  require_zero: false, sequences: []}   # 調整（既定）
+  taiken:  {speed: 0.5, deadman: false, require_zero: true,  sequences: []}   # 来場者の体験
+  jitsuen: {speed: 1.0, deadman: true,  require_zero: true,  sequences: []}   # 部員の実演
+
+# ---------------- 半自動 ----------------
+# ボタン1つで steps を上から順に行う。途中でスティックか他のボタンに触ると、その場で止まって手動に戻る。
+#   {move: {軸: 角度[rad], ...}, vel: 速さ[rad/s], timeout: 秒}  原点からの角度へ動く（全部着いたら次へ）
+#   {servo: 位置の名前, wait: 秒}
+#   {dc: {名前: 出力[%]}, sec: 秒}                 その時間だけ回す
+#   {dc: {名前: 出力[%]}, sec: 秒, until: sw2}     スイッチが入るまで回す。sec 以内に入らなければ中止
+#   {wait: 秒}
+# 例（配置と角度が決まったら書き、modes の sequences に名前を足す）:
+#   sequences:
+#     pick:
+#       button: square
+#       steps:
+#         - {move: {dm2325: 0.8, dm3519: 0.2}, vel: 1.5, timeout: 4.0}
+#         - {servo: close, wait: 0.5}
+#         - {dc: {dc1: 30}, sec: 1.0}
+sequences: {}

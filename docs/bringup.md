@@ -45,7 +45,7 @@ ros2 run ritsumaycan_control sts_tool --port /dev/ttyACM0 scan
 ros2 run ritsumaycan_control sts_tool --port /dev/ttyACM0 nudge --id 1 --steps 60
 ```
 
-- [ ] README の番号の順に、`config.hpp` の `STS_SERVOS` の ID を合わせた
+- [ ] README「6.2 軸」のサーボの番号の順に、`config.hpp` の `STS_SERVOS` の ID を合わせた
 - [ ] 上下（Z）と押し込みの2個を多回転にした。残りの6個は「1回転」のまま
 
 ```bash

@@ -20,6 +20,7 @@ setup(
     maintainer_email='rrst@example.com',
     description='キャチロボ2026 Ritsu may CAN を PS4 コントローラで動かすパッケージ',
     license='MIT',
+    tests_require=['pytest'],  # 無いと colcon test が pytest を使わない
     entry_points={
         'console_scripts': [
             'robot_node = ritsumaycan_control.robot_node:main',

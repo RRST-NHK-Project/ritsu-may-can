@@ -2,7 +2,7 @@
 """通しの確認: /joy → robot_node → 本物の ros2can → 擬似端末 → 本物のファームのソース（host_sim）。
 
   source <ワークスペース>/install/setup.bash
-  python3 test/e2e_ros2can.py      （約40秒。実機はつながないこと）
+  python3 test/e2e_ros2can.py      （約50秒。実機はつながないこと）
 
 pytest では動かない（ros2can と PyQt5 が要り、時間もかかるため）。壊し方ごとに「止まる」「勝手に動き出さない」を見る。
 """
@@ -81,7 +81,10 @@ class Rig:
         time.sleep(0.2)
 
     def moving(self):
-        return abs(self.fb.motors[1].velocity) > 0.5 or self.fb.duty_percent[0] != 0.0
+        z, t = self.fb.servos[2].position, time.monotonic()
+        while time.monotonic() - t < 0.06:  # サーボの位置は20msごとに更新される
+            time.sleep(0.005)
+        return abs(self.fb.motors[1].velocity) > 0.5 or abs(self.fb.servos[2].position - z) > 3
 
     def wait(self, what, cond, timeout):
         t0 = time.monotonic()
@@ -100,20 +103,27 @@ class Rig:
             time.sleep(0.01)
         print(f'  OK  {what}（{sec:.0f} 秒間）', flush=True)
 
+    def holding(self, what):
+        if not all(s.active for s in self.fb.servos.values()):
+            raise SystemExit(f'  NG  {what}: {self.fb}')
+        print(f'  OK  {what}', flush=True)
+
     def hold_controls(self):
-        self.axes[0], self.axes[7] = -1.0, 1.0  # 左スティック右いっぱい + 十字上（DC1）
+        self.axes[1], self.axes[4] = 1.0, -1.0  # 左スティック上（r） + 右スティック下（Z）
 
     def release_controls(self):
-        self.axes[0], self.axes[7] = 0.0, 0.0
+        self.axes[1], self.axes[4] = 0.0, 0.0
 
     def begin_driving(self):
         self.release_controls()
         time.sleep(0.3)
+        self.press(8, 1.3)  # SHARE 長押しで原点セット（返事が途絶えるたびに消える）
         self.wait('始動できる状態になる', lambda: '始動できます' in self.status, 10.0)
         self.press(9, 1.3)
         self.hold_controls()
-        self.wait('スティックと十字キーで動く',
-                  lambda: self.fb.motors[1].velocity > 1.3 and self.fb.duty_percent[0] == 30.0, 2.0)
+        z = self.fb.servos[2].position
+        self.wait('スティックで腕と手先が動く',
+                  lambda: self.fb.motors[1].velocity > 3.5 and self.fb.servos[2].position < z - 200, 3.0)
 
 
 def main():
@@ -132,6 +142,7 @@ def main():
         r.wait('止まる', lambda: not r.moving(), 1.0)
         r.start('robot')
         r.stays_still('ノードを起動し直しても、入力だけでは動かない', 3.0)
+        r.holding('手先は落とさない')
         r.begin_driving()
 
         print('ros2can を強制終了', flush=True)
@@ -141,6 +152,7 @@ def main():
         t = time.monotonic()
         r.wait('ros2can がつながり直す', lambda: r.fb_time > t and r.fb.link_alive, 15.0)
         r.stays_still('つながり直しても、入力だけでは動かない', 3.0)
+        r.holding('手先は落とさない')
         r.begin_driving()
 
         print('操作ノードを Ctrl+C（SIGINT が2回届いても）', flush=True)
@@ -148,6 +160,7 @@ def main():
         time.sleep(0.02)
         r.kill('robot', signal.SIGINT)
         r.wait('止まる', lambda: not r.moving(), 1.0)
+        r.holding('手先は落とさない')
         print('全部 OK')
     finally:
         for p in [*r.procs.values(), r.sim]:

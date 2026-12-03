@@ -1,81 +1,211 @@
-# Ritsu may CAN の設定。配置・向き・速さ・ボタンはこのファイルだけで変える。
-# 【仮】は実機の配置が決まる前・動かす前に置いた値。
+# Ritsu may CAN の設定。向き・速さ・範囲・ボタンはこのファイルだけで変える。
+# 【仮】は実機で確かめる前に置いた値。
 # --symlink-install でビルドしてあれば、書き換えて起動し直すだけで効く。
 
 device_id: 211          # firmware/ritsumaycan_211/src/config.hpp の DEVICE_ID
 
-# ---------------- アクチュエータ ----------------
-damiao:
-  dm2325:
-    motor: 1            # config.hpp の DAMIAO_MOTORS の何行目か
-    label: DM2325       # 画面に出す名前。【仮】配置が決まったら「根本の回転」などに変える
-    use: true           # つないでいない時は false（返事を待たなくなる）
-    invert: false       # 【仮】向きを逆にする
-    max_vel: 3.0        # 【仮】[rad/s] スティックを倒し切った時の速さ（出力軸）
-    max_acc: 10.0       # 【仮】[rad/s^2] 速さの変わり方の上限
-    fw_max_vel: 10.0    # config.hpp の DAMIAO_MOTORS の3列目と同じ値
-    range: null         # 【仮】[最小, 最大] rad。原点からの角度。原点セットの後に効く。例: [-1.5, 1.5]
-  dm3519:
-    motor: 2
-    label: DM3519
+# ---------------- 軸 ----------------
+# モータの組み合わせと per_turn は、CAD（2026-12-03 書き出し）の歯数から決めた。
+#   damiao / servo: config.hpp の DAMIAO_MOTORS / STS_SERVOS の何行目か
+#   label:       画面に出す名前
+#   use:         つないでいない時は false（返事を待たなくなる）
+#   invert:      向きを逆にする【仮】
+#   unit / per_turn: モータの出力軸1回転で動く量
+#   max_vel / max_acc: スティックを倒し切った時の速さ [unit/s] と、速さの変わり方の上限 [unit/s^2]【仮】
+#   fw_max_vel:  config.hpp の速さの上限と同じ値（damiao は rad/s、servo は step/s）
+#   range:       [最小, 最大]。原点からの量。null なら制限なし【仮】
+#   multi_turn:  1回転より多く回るサーボ。電源を入れるたびに原点セットが要る
+#   center:      1回転のサーボの「0」にする位置 [step]。status に出る step を読んで書く【仮】
+axes:
+  theta:
+    damiao: 2           # DM3519
+    label: 根本の回転θ
+    use: true
+    invert: false       # スティック右で、上から見て時計回りにしたい
+    unit: deg
+    per_turn: 120       # ベルトのプーリ 20歯→60歯 なので 360 ÷ 3
+    max_vel: 45         # 手先（半径 約0.8 m）で約0.6 m/s
+    max_acc: 90         # 腕が長く重いので、急に止めると台ごと揺れる
+    fw_max_vel: 10.0
+    range: [-60, 60]    # 配線がねじれない・腕の後ろ端が人に当たらない範囲にする
+  r:
+    damiao: 1           # DM2325
+    label: 腕の伸縮r
+    use: true
+    invert: false       # スティック上で、手先が遠ざかる向きにしたい
+    unit: mm
+    per_turn: 94.2      # 歯車 モジュール1・30歯 とラックなので π×30
+    max_vel: 120
+    max_acc: 300
+    fw_max_vel: 10.0
+    range: [-300, 300]  # 原点は腕の中央が回転の中心にある姿勢。CAD 上は、縮める側が約340、伸ばす側が約500 で当たる
+  wrist:
+    servo: 1            # STS3215。腕の先で、手先全体を水平に回す
+    label: 手首の回転
     use: true
     invert: false
-    max_vel: 3.0
-    max_acc: 10.0
-    fw_max_vel: 10.0
-    range: null
-
-dc:
-  dc1:
-    port: 1             # 1 = ENC1 コネクタ、2 = ENC2 コネクタ
-    label: DC1
+    unit: deg
+    per_turn: 360
+    max_vel: 60
+    max_acc: 180
+    fw_max_vel: 1000
+    range: [-90, 90]
+    center: 2048
+  z:
+    servo: 2            # STS3215
+    multi_turn: true
+    label: 手先の上下Z
+    use: true
+    invert: false       # + が上
+    unit: mm
+    per_turn: 75.4      # 歯車 モジュール1.5・16歯 とラックなので π×24
+    max_vel: 50
+    max_acc: 200
+    fw_max_vel: 3000
+    range: [-130, 0]    # 原点は一番上まで上げた姿勢。CAD 上の可動は約160
+  push:
+    servo: 3            # STS3215。中央のハンドのワークを押し出す棒
+    multi_turn: true
+    label: ワークの押し込み
+    use: true
+    invert: false       # + が引っ込む向き
+    unit: mm
+    per_turn: 75.4
+    max_vel: 50
+    max_acc: 200
+    fw_max_vel: 3000
+    range: [-80, 0]     # 原点は一番引っ込めた姿勢
+  right_turn:
+    servo: 4            # STS3215。右のハンドを水平に回す
+    label: 右ハンドの旋回
+    use: true
     invert: false
-    duty: 30            # 【仮】[%] ボタンを押している間の出力
-  dc2:
-    port: 2
-    label: DC2
+    unit: deg
+    per_turn: 360
+    max_vel: 60
+    max_acc: 180
+    fw_max_vel: 1000
+    range: [-45, 45]
+    center: 2048
+  left_turn:
+    servo: 5            # STS3215
+    label: 左ハンドの旋回
+    use: true
+    invert: true        # 右と左右対称に動くように
+    unit: deg
+    per_turn: 360
+    max_vel: 60
+    max_acc: 180
+    fw_max_vel: 1000
+    range: [-45, 45]
+    center: 2048
+  center_tilt:
+    servo: 6            # STS3032。スポンジの付いた枠を起こす・寝かす
+    label: 中央ハンドの起こし
+    use: true
     invert: false
-    duty: 30
+    unit: deg
+    per_turn: 360
+    max_vel: 60
+    max_acc: 180
+    fw_max_vel: 1000
+    range: [-90, 90]
+    center: 2048
+  right_tilt:
+    servo: 7            # STS3032
+    label: 右ハンドの起こし
+    use: true
+    invert: false
+    unit: deg
+    per_turn: 360
+    max_vel: 60
+    max_acc: 180
+    fw_max_vel: 1000
+    range: [-90, 90]
+    center: 2048
+  left_tilt:
+    servo: 8            # STS3032
+    label: 左ハンドの起こし
+    use: true
+    invert: true
+    unit: deg
+    per_turn: 360
+    max_vel: 60
+    max_acc: 180
+    fw_max_vel: 1000
+    range: [-90, 90]
+    center: 2048
 
-servo:
-  label: サーボ
-  positions: {open: 120, close: 90}   # 【仮】[度] ボタンを押すたびに左から順に切り替わる
-  start: open                          # 起動した時に向ける位置
-
-# ---------------- 手動操作 ----------------
-# スティック: left_x left_y right_x right_y（右・上が+）
-# ボタン: cross circle triangle square l1 l2 r2 l3 r3 up down left right
-# options = 始動と停止、share = 原点セット、r1 = 押している間だけ動く（deadman）で使うため割り当て不可
+# ---------------- 操作の割り当て ----------------
+# 入力: {軸: 割合}。割合は max_vel に掛ける（-1〜1。負なら逆向き）。1つの入力で何軸でも動かせる。
+#   sticks: left_x left_y right_x right_y（右・上が+）
+#   hold:   押している間だけ動く。cross circle triangle square l1 l2 r2 l3 r3 up down left right
+#   toggle: 押すたびに、並べた姿勢を順に切り替える。{軸: 位置}（度か mm）
+# options = 始動と停止、share = 原点セット、ps = サーボの力を抜く、r1 = deadman で使うため割り当て不可
 controls:
-  dm2325: {stick: left_x}              # 【仮】
-  dm3519: {stick: right_y}             # 【仮】
-  dc1: {plus: up, minus: down}         # 【仮】
-  dc2: {plus: triangle, minus: cross}  # 【仮】
-  servo: {toggle: circle}
+  kantan:                # 来場者用。腕と上下と押し込みだけ
+    sticks:
+      left_x: {theta: 1}
+      left_y: {r: 1}
+      right_y: {z: 1}
+    hold:
+      triangle: {push: 1}
+      cross: {push: -1}
+  zenbu:                 # 全部。左右のハンドは同時に動く
+    sticks:
+      left_x: {theta: 1}
+      left_y: {r: 1}
+      right_x: {wrist: 1}
+      right_y: {z: 1}
+    hold:
+      triangle: {push: 1}
+      cross: {push: -1}
+      right: {right_turn: 1, left_turn: 1}
+      left: {right_turn: -1, left_turn: -1}
+      up: {center_tilt: 1, right_tilt: 1, left_tilt: 1}
+      down: {center_tilt: -1, right_tilt: -1, left_tilt: -1}
+    # 例（center を合わせてから使う）:
+    # toggle:
+    #   circle:
+    #     - {center_tilt: 0, right_tilt: 0, left_tilt: 0}
+    #     - {center_tilt: 90, right_tilt: 90, left_tilt: 90}
+  tesaki:                # 手先のサーボを1つずつ。向き・center・range を決める時に使う
+    sticks:
+      left_x: {left_turn: 1}
+      left_y: {left_tilt: 1}
+      right_x: {wrist: 1}
+      right_y: {z: 1}
+    hold:
+      triangle: {push: 1}
+      cross: {push: -1}
+      right: {right_turn: 1}
+      left: {right_turn: -1}
+      up: {right_tilt: 1}
+      down: {right_tilt: -1}
+      l1: {center_tilt: 1}
+      l2: {center_tilt: -1}
 
 # ---------------- 起動の種類（launch の mode:=） ----------------
 #   speed:        max_vel に掛ける割合
 #   deadman:      true なら R1 を押している間だけ動く
-#   require_zero: true なら、range か半自動の move を使う時に原点セットするまで始動しない
+#   require_zero: true なら、range か姿勢・半自動で使う軸の原点セットが済むまで始動しない
 #   sequences:    使ってよい半自動の名前
 modes:
-  chosei:  {speed: 0.3, deadman: true,  require_zero: false, sequences: []}   # 調整（既定）
-  taiken:  {speed: 0.5, deadman: false, require_zero: true,  sequences: []}   # 来場者の体験
-  jitsuen: {speed: 1.0, deadman: true,  require_zero: true,  sequences: []}   # 部員の実演
+  chosei:  {controls: zenbu,  speed: 0.3, deadman: true,  require_zero: false, sequences: []}   # 調整（既定）
+  tesaki:  {controls: tesaki, speed: 0.3, deadman: true,  require_zero: false, sequences: []}   # 手先の調整
+  taiken:  {controls: kantan, speed: 0.5, deadman: false, require_zero: true,  sequences: []}   # 来場者の体験
+  jitsuen: {controls: zenbu,  speed: 1.0, deadman: true,  require_zero: true,  sequences: []}   # 部員の実演
 
 # ---------------- 半自動 ----------------
 # ボタン1つで steps を上から順に行う。途中でスティックか他のボタンに触ると、その場で止まって手動に戻る。
-#   {move: {軸: 角度[rad], ...}, vel: 速さ[rad/s], timeout: 秒}  原点からの角度へ動く（全部着いたら次へ）
-#   {servo: 位置の名前, wait: 秒}
-#   {dc: {名前: 出力[%]}, sec: 秒}                 その時間だけ回す
-#   {dc: {名前: 出力[%]}, sec: 秒, until: sw2}     スイッチが入るまで回す。sec 以内に入らなければ中止
+#   {move: {軸: 位置, ...}, speed: 割合, timeout: 秒}   全部着いたら次へ。速さは max_vel × mode の speed × この割合
 #   {wait: 秒}
-# 例（配置と角度が決まったら書き、modes の sequences に名前を足す）:
+# 例（原点と範囲が決まったら書き、modes の sequences に名前を足す）:
 #   sequences:
 #     pick:
 #       button: square
 #       steps:
-#         - {move: {dm2325: 0.8, dm3519: 0.2}, vel: 1.5, timeout: 4.0}
-#         - {servo: close, wait: 0.5}
-#         - {dc: {dc1: 30}, sec: 1.0}
+#         - {move: {theta: 30, r: 100}, speed: 1.0, timeout: 6.0}
+#         - {move: {z: -120}, speed: 1.0, timeout: 8.0}
+#         - {move: {z: -10}, speed: 1.0, timeout: 8.0}
 sequences: {}

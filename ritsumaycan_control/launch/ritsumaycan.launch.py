@@ -1,6 +1,7 @@
 """Ritsu may CAN をまとめて起動する。
 
   ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=chosei     調整（既定）
+  ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=tesaki     手先のサーボの調整
   ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken     来場者の体験
   ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=jitsuen    部員の実演
   ... sim:=<host_sim/ritsumaycan_sim の場所>                             実機なしで試す
@@ -52,7 +53,7 @@ def generate_launch_description():
     return LaunchDescription([
         # 同じ Wi-Fi の他の PC の /joy を拾わないように、この PC の中だけで通信する
         SetEnvironmentVariable('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST'),
-        DeclareLaunchArgument('mode', default_value='chosei', description='chosei / taiken / jitsuen'),
+        DeclareLaunchArgument('mode', default_value='chosei', description='chosei / tesaki / taiken / jitsuen'),
         DeclareLaunchArgument('config_file', default_value='', description='robot.yaml の場所（省略で標準の物）'),
         DeclareLaunchArgument('sim', default_value='', description='host_sim/ritsumaycan_sim の場所（書くと実機なしで動く）'),
         OpaqueFunction(function=_setup),

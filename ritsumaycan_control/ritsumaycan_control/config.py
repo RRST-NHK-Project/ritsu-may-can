@@ -8,10 +8,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 
 from .pad import BUTTON_NAMES, STICK_NAMES
-from .slots import MAX_MOTORS
+from .slots import MAX_MOTORS, MAX_SERVOS, SERVO_STEPS
 
 RESERVED_BUTTONS = {'options', 'share', 'r1', 'ps'}
-SWITCHES = ('sw2', 'sw3')
+RAD_PER_STEP = 2 * math.pi / SERVO_STEPS
 
 
 class ConfigError(ValueError):
@@ -19,35 +19,28 @@ class ConfigError(ValueError):
 
 
 @dataclass
-class DamiaoAxis:
+class AxisConfig:
+    """DAMIAO 1台、またはサーボ1個。速さ・加速・範囲は、yaml では度か mm、ここから先は出力軸の rad で持つ。"""
     name: str
-    motor: int
+    kind: str        # 'damiao' か 'servo'
+    number: int      # ファームの表（DAMIAO_MOTORS / STS_SERVOS）の何行目か
     label: str
     use: bool
     invert: bool
+    unit: str        # 画面に出す単位（deg か mm）
+    per_rad: float   # 出力軸 1rad で動く量 [unit]
     max_vel: float
     max_acc: float
     range: Optional[Tuple[float, float]]
-    stick: str
+    center: Optional[float]  # 1回転のサーボの「0」の位置 [rad]。None なら SHARE で原点を決める
 
 
 @dataclass
-class DcMotor:
-    name: str
-    port: int
-    label: str
-    invert: bool
-    duty: float
-    plus: str
-    minus: str
-
-
-@dataclass
-class Servo:
-    label: str
-    positions: Dict[str, float]
-    start: str
-    toggle: str
+class Controls:
+    """入力 → {軸: 割合}。割合は max_vel に掛ける。負なら逆向き。"""
+    sticks: Dict[str, Dict[str, float]]
+    hold: Dict[str, Dict[str, float]]
+    toggle: Dict[str, List[Dict[str, float]]]  # ボタン → 姿勢の並び。姿勢は {軸: 位置[rad]}
 
 
 @dataclass
@@ -56,6 +49,7 @@ class Mode:
     speed: float
     deadman: bool
     require_zero: bool
+    controls: Controls
     sequences: List[str]
 
 
@@ -65,17 +59,14 @@ class Sequence:
     button: str
     steps: List[Dict[str, Any]]
 
-    @property
-    def needs_zero(self) -> bool:
-        return any('move' in s for s in self.steps)
+    def axes(self) -> set:
+        return {n for s in self.steps for n in s.get('move', {})}
 
 
 @dataclass
 class RobotConfig:
     device_id: int
-    axes: Dict[str, DamiaoAxis]
-    dcs: Dict[str, DcMotor]
-    servo: Servo
+    axes: Dict[str, AxisConfig]
     modes: Dict[str, Mode]
     sequences: Dict[str, Sequence] = field(default_factory=dict)
 
@@ -88,6 +79,12 @@ class _Reader:
             raise ConfigError(f'{where}: 「名前: 値」の形で書いてください')
         self._d = dict(data)
         self.where = where
+
+    def items(self):
+        return self._d.items()
+
+    def has(self, key: str) -> bool:
+        return key in self._d
 
     def take(self, key: str, default: Any = ...):
         if key in self._d:
@@ -105,8 +102,8 @@ class _Reader:
             raise ConfigError(f'{self.where}.{key}: {lo}〜{hi} の整数にしてください（今の値: {v!r}）')
         return v
 
-    def boolean(self, key: str) -> bool:
-        v = self.take(key)
+    def boolean(self, key: str, default: Any = ...) -> bool:
+        v = self.take(key, default)
         if not isinstance(v, bool):
             raise ConfigError(f'{self.where}.{key}: true か false にしてください（今の値: {v!r}）')
         return v
@@ -136,120 +133,129 @@ def load(path: str) -> RobotConfig:
 def parse(data: Any) -> RobotConfig:
     root = _Reader(data, 'robot.yaml')
     device_id = root.integer('device_id', 1, 255)
-    controls = _Reader(root.take('controls'), 'controls')
-    buttons = [b for b in BUTTON_NAMES if b not in RESERVED_BUTTONS]
-    used: Dict[str, str] = {}
+    axes = {name: _parse_axis(name, raw) for name, raw in _Reader(root.take('axes'), 'axes').items()}
+    for kind in ('damiao', 'servo'):
+        numbers = [a.number for a in axes.values() if a.kind == kind]
+        if len(set(numbers)) != len(numbers):
+            raise ConfigError(f'axes: {kind} の番号が重なっています')
 
-    def claim(name: str, owner: str) -> str:
-        if name in used:
-            raise ConfigError(f'{owner}: {name} は {used[name]} にも割り当ててあります')
-        used[name] = owner
-        return name
-
-    axes = {}
-    for name, raw in _Reader(root.take('damiao'), 'damiao')._d.items():
-        r = _Reader(raw, f'damiao.{name}')
-        c = _Reader(controls.take(name), f'controls.{name}')
-        fw_max = r.number('fw_max_vel', 0.1, 60.0)
-        rng = r.take('range')
-        if rng is not None:
-            if not isinstance(rng, list) or len(rng) != 2:
-                raise ConfigError(f'{r.where}.range: [最小, 最大] か null にしてください')
-            rng = tuple(number(v, -100.0, 100.0, f'{r.where}.range') for v in rng)
-            if not rng[0] < rng[1]:
-                raise ConfigError(f'{r.where}.range: 最小 < 最大 にしてください')
-        axes[name] = DamiaoAxis(
-            name=name, motor=r.integer('motor', 1, MAX_MOTORS), label=str(r.take('label')),
-            use=r.boolean('use'), invert=r.boolean('invert'),
-            max_vel=r.number('max_vel', 0.1, fw_max), max_acc=r.number('max_acc', 0.1, 100.0),
-            range=rng, stick=claim(c.choice('stick', STICK_NAMES), c.where))
-        r.done()
-        c.done()
-    if len({a.motor for a in axes.values()}) != len(axes):
-        raise ConfigError('damiao: motor の番号が重なっています')
-
-    dcs = {}
-    for name, raw in _Reader(root.take('dc'), 'dc')._d.items():
-        r = _Reader(raw, f'dc.{name}')
-        c = _Reader(controls.take(name), f'controls.{name}')
-        dcs[name] = DcMotor(
-            name=name, port=r.integer('port', 1, 2), label=str(r.take('label')),
-            invert=r.boolean('invert'), duty=r.number('duty', 0.0, 100.0),
-            plus=claim(c.choice('plus', buttons), c.where), minus=claim(c.choice('minus', buttons), c.where))
-        r.done()
-        c.done()
-    if len({d.port for d in dcs.values()}) != len(dcs):
-        raise ConfigError('dc: port の番号が重なっています')
-
-    r = _Reader(root.take('servo'), 'servo')
-    c = _Reader(controls.take('servo'), 'controls.servo')
-    positions = {str(k): number(v, 0.0, 360.0, f'servo.positions.{k}')
-                 for k, v in _Reader(r.take('positions'), 'servo.positions')._d.items()}
-    if not positions:
-        raise ConfigError('servo.positions: 1つ以上書いてください')
-    servo = Servo(label=str(r.take('label')), positions=positions, start=r.choice('start', list(positions)),
-                  toggle=claim(c.choice('toggle', buttons), c.where))
-    r.done()
-    c.done()
-    controls.done()
-
+    controls = {name: _parse_controls(raw, f'controls.{name}', axes)
+                for name, raw in _Reader(root.take('controls'), 'controls').items()}
     sequences = {}
-    for name, raw in _Reader(root.take('sequences'), 'sequences')._d.items():
+    for name, raw in _Reader(root.take('sequences'), 'sequences').items():
         r = _Reader(raw, f'sequences.{name}')
-        button = claim(r.choice('button', buttons), r.where)
+        button = r.choice('button', [b for b in BUTTON_NAMES if b not in RESERVED_BUTTONS])
         steps = r.take('steps')
         r.done()
         if not isinstance(steps, list) or not steps:
             raise ConfigError(f'{r.where}.steps: 1つ以上書いてください')
         sequences[name] = Sequence(name, button, [
-            _parse_step(s, f'{r.where}.steps[{i + 1}]', axes, dcs, servo) for i, s in enumerate(steps)])
+            _parse_step(s, f'{r.where}.steps[{i + 1}]', axes) for i, s in enumerate(steps)])
 
     modes = {}
-    for name, raw in _Reader(root.take('modes'), 'modes')._d.items():
+    for name, raw in _Reader(root.take('modes'), 'modes').items():
         r = _Reader(raw, f'modes.{name}')
+        c = controls[r.choice('controls', list(controls))]
         seqs = r.take('sequences')
+        used = {**c.hold, **c.toggle}
         for s in seqs:
             if s not in sequences:
                 raise ConfigError(f'{r.where}.sequences: {s} は sequences にありません')
+            if sequences[s].button in used:
+                raise ConfigError(f'{r.where}.sequences: {s} のボタン {sequences[s].button} は controls でも使っています')
+            used[sequences[s].button] = s
         modes[name] = Mode(name, r.number('speed', 0.05, 1.0), r.boolean('deadman'),
-                           r.boolean('require_zero'), list(seqs))
+                           r.boolean('require_zero'), c, list(seqs))
         r.done()
     root.done()
-    return RobotConfig(device_id, axes, dcs, servo, modes, sequences)
+    return RobotConfig(device_id, axes, modes, sequences)
 
 
-def _parse_step(raw: Any, where: str, axes, dcs, servo) -> Dict[str, Any]:
+def _parse_axis(name: str, raw: Any) -> AxisConfig:
+    r = _Reader(raw, f'axes.{name}')
+    if r.has('damiao') == r.has('servo'):
+        raise ConfigError(f'{r.where}: damiao か servo のどちらか1つを書いてください')
+    kind = 'damiao' if r.has('damiao') else 'servo'
+    count = MAX_MOTORS if kind == 'damiao' else MAX_SERVOS
+    unit = r.choice('unit', ('deg', 'mm'))
+    per_rad = r.number('per_turn', 0.1, 1000.0) / (2 * math.pi)
+    center = None
+    if kind == 'damiao':
+        fw_max = r.number('fw_max_vel', 0.1, 60.0)
+    else:
+        fw_max = r.number('fw_max_vel', 10, 3400) * RAD_PER_STEP
+        if not r.boolean('multi_turn', False):
+            center = r.integer('center', 0, SERVO_STEPS - 1) * RAD_PER_STEP
+    rng = r.take('range')
+    if rng is not None:
+        if not isinstance(rng, list) or len(rng) != 2:
+            raise ConfigError(f'{r.where}.range: [最小, 最大] か null にしてください')
+        rng = tuple(number(v, -10000.0, 10000.0, f'{r.where}.range') / per_rad for v in rng)
+        if not rng[0] < rng[1]:
+            raise ConfigError(f'{r.where}.range: 最小 < 最大 にしてください')
+    axis = AxisConfig(
+        name=name, kind=kind, number=r.integer(kind, 1, count), label=str(r.take('label')),
+        use=r.boolean('use'), invert=r.boolean('invert'), unit=unit, per_rad=per_rad,
+        # 上限はファームの値を機構の単位に直したもの
+        max_vel=r.number('max_vel', 0.1, round(fw_max * per_rad, 1)) / per_rad,
+        max_acc=r.number('max_acc', 0.1, round(100.0 * per_rad, 1)) / per_rad,
+        range=rng, center=center)
+    r.done()
+    return axis
+
+
+def _parse_controls(raw: Any, where: str, axes: Dict[str, AxisConfig]) -> Controls:
     r = _Reader(raw, where)
-    kinds = [k for k in ('move', 'servo', 'dc', 'wait') if k in r._d and not (k == 'wait' and 'servo' in r._d)]
-    if len(kinds) != 1:
-        raise ConfigError(f'{where}: move / servo / dc / wait のどれか1つを書いてください')
-    kind = kinds[0]
-    step: Dict[str, Any]
-    if kind == 'move':
-        targets = {}
-        for name, v in _Reader(r.take('move'), f'{where}.move')._d.items():
-            if name not in axes or not axes[name].use:
-                raise ConfigError(f'{where}.move: {name} は使えるモータではありません')
-            rng = axes[name].range or (-100.0, 100.0)
-            targets[name] = number(v, rng[0], rng[1], f'{where}.move.{name}')
-        if not targets:
-            raise ConfigError(f'{where}.move: 動かすモータを書いてください')
-        limit = min(axes[n].max_vel for n in targets)
-        step = {'move': targets, 'vel': r.number('vel', 0.05, limit), 'timeout': r.number('timeout', 0.1, 30.0)}
-    elif kind == 'servo':
-        step = {'servo': r.choice('servo', list(servo.positions)), 'wait': r.number('wait', 0.0, 30.0, 0.0)}
-    elif kind == 'dc':
-        duties = {}
-        for name, v in _Reader(r.take('dc'), f'{where}.dc')._d.items():
-            if name not in dcs:
-                raise ConfigError(f'{where}.dc: {name} は dc にありません')
-            duties[name] = number(v, -100.0, 100.0, f'{where}.dc.{name}')
-        step = {'dc': duties, 'sec': r.number('sec', 0.05, 30.0)}
-        until = r.take('until', None)
-        if until is not None:
-            if until not in SWITCHES:
-                raise ConfigError(f'{where}.until: sw2 か sw3 にしてください')
-            step['until'] = until
+    buttons = [b for b in BUTTON_NAMES if b not in RESERVED_BUTTONS]
+
+    def ratios(key: str, names) -> Dict[str, Dict[str, float]]:
+        out = {}
+        for inp, targets in _Reader(r.take(key, {}), f'{where}.{key}').items():
+            if inp not in names:
+                raise ConfigError(f'{where}.{key}: {inp} は使えません（{", ".join(names)}）')
+            out[inp] = {_axis_name(a, axes, f'{where}.{key}.{inp}'): number(v, -1.0, 1.0, f'{where}.{key}.{inp}.{a}')
+                        for a, v in _Reader(targets, f'{where}.{key}.{inp}').items()}
+        return out
+
+    sticks, hold = ratios('sticks', STICK_NAMES), ratios('hold', buttons)
+    toggle = {}
+    for b, poses in _Reader(r.take('toggle', {}), f'{where}.toggle').items():
+        w = f'{where}.toggle.{b}'
+        if b not in buttons or b in hold:
+            raise ConfigError(f'{w}: 使えないか、hold と重なっています')
+        if not isinstance(poses, list) or len(poses) < 2:
+            raise ConfigError(f'{w}: 姿勢を2つ以上並べてください')
+        toggle[b] = [_parse_positions(p, f'{w}[{i + 1}]', axes) for i, p in enumerate(poses)]
+        if len({frozenset(p) for p in toggle[b]}) != 1:
+            raise ConfigError(f'{w}: どの姿勢にも同じ軸を書いてください')
+    r.done()
+    return Controls(sticks, hold, toggle)
+
+
+def _axis_name(name: str, axes: Dict[str, AxisConfig], where: str) -> str:
+    if name not in axes:
+        raise ConfigError(f'{where}: {name} は axes にありません')
+    return name
+
+
+def _parse_positions(raw: Any, where: str, axes: Dict[str, AxisConfig]) -> Dict[str, float]:
+    out = {}
+    for name, v in _Reader(raw, where).items():
+        a = axes[_axis_name(name, axes, where)]
+        lo, hi = a.range or (-10000.0 / a.per_rad, 10000.0 / a.per_rad)
+        out[name] = number(v, round(lo * a.per_rad, 1), round(hi * a.per_rad, 1), f'{where}.{name}') / a.per_rad
+    if not out:
+        raise ConfigError(f'{where}: 動かす軸を書いてください')
+    return out
+
+
+def _parse_step(raw: Any, where: str, axes: Dict[str, AxisConfig]) -> Dict[str, Any]:
+    r = _Reader(raw, where)
+    if r.has('move') == r.has('wait'):
+        raise ConfigError(f'{where}: move か wait のどちらか1つを書いてください')
+    if r.has('move'):
+        step = {'move': _parse_positions(r.take('move'), f'{where}.move', axes),
+                'speed': r.number('speed', 0.05, 1.0), 'timeout': r.number('timeout', 0.1, 30.0)}
     else:
         step = {'wait': r.number('wait', 0.0, 30.0)}
     r.done()

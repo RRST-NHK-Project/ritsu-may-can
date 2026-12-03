@@ -2,7 +2,7 @@
 <damiao.cpp>  Damiao DM3520(ESC) + DM2325(モータ) をCANで動かすドライバ(MODE_DAMIAO)
 
   ros2can の feature/damiao-per-motor-maxvel (fdfa8c6) の firmware/xiao-esp32-s3_can2io/src/damiao.cpp
-  の写し。変えたのは、PCの途絶の判定(serialCommandAlive)と、台数の上限(3台)だけ。
+  の写し。変えたのは、PCの途絶の判定(serialCommandAlive)と、台数の上限(2台)だけ。
   以下の説明の damiao_ctrl/slot_layout.hpp は、このリポジトリでは slots.py にあたる。
 
 ■ このファイルがやっていること(damiaoTask が5msごとに繰り返す)
@@ -174,7 +174,7 @@ constexpr float maxVelRadps(int m) {
     return kMotors[m].max_vel_radps > 0.0f ? kMotors[m].max_vel_radps : DAMIAO_MAX_VEL_RADPS;
 }
 static_assert(kMotorCount >= 1 && kMotorCount * SLOTS_PER_MOTOR <= SLOT_SERVO,
-              "DAMIAO_MOTORSは1〜3行(スロット18以降はサーボ・DCが使う)");
+              "DAMIAO_MOTORSは1〜2行(スロット12以降は手先のサーボが使う)");
 
 // 有効化シーケンス(Disable -> ClearError -> TIMEOUT書込 -> CMODE書込 -> Enable)の
 // 各ステップ。1ステップごとにINIT_STEP_MSだけ間を空ける。以前はdelay()で

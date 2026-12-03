@@ -6,19 +6,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Sequence, Tuple
 
 SLOT_COUNT = 24
 SLOTS_PER_MOTOR = 6
-MAX_MOTORS = 3
+MAX_MOTORS = 2
+MAX_SERVOS = 8
 
-SLOT_SERVO = 18
-SLOT_DC1 = 19
-SLOT_SWITCH = 21
+SLOT_SERVO = 12
+SLOT_SERVO_STATE = 20
+SLOT_SERVO_MASK = 21
 SLOT_FLAGS = 22
 SLOT_HEARTBEAT = 23
 
 HEARTBEAT_MAX = 30000
+SERVO_STEPS = 4096  # サーボ1回転
 
 MODE_DISABLE = 0
 MODE_VEL = 1
@@ -37,6 +39,13 @@ STATE_NAMES = {
 }
 
 
+# 止めたサーボの理由。ファームの sts_task.hpp の StsFault と一致させること
+SERVO_FAULTS = {
+    1: '返事が途絶えた（電源・線・ID）', 2: '動かしている間に電源が入り直した', 3: '多回転の設定がファームの表と合わない',
+    4: '回転数の数え直しに失敗した', 5: '電圧の異常', 6: 'エンコーダの異常', 7: '熱すぎる', 8: '電流の流れすぎ', 9: '力のかけすぎ',
+}
+
+
 def _i16(value: float) -> int:
     return max(-32768, min(32767, int(round(value))))
 
@@ -47,19 +56,24 @@ def next_heartbeat(value: int) -> int:
 
 
 def encode_command(heartbeat: int, motor_vel: Dict[int, float] | None = None,
-                   servo_deg: float = 0.0, duty_percent: Sequence[float] = (0.0, 0.0),
-                   io_enable: bool = False) -> List[int]:
-    """指令24個を作る。motor_vel は {モータ番号: 速度[rad/s]}。載せなかったモータは脱力。"""
+                   servo_steps: Dict[int, float] | None = None, servo_hold: Iterable[int] = (),
+                   servo_move: bool = False) -> List[int]:
+    """指令24個を作る。
+
+    motor_vel    {モータ番号: 速度[rad/s]}。載せなかったモータは脱力
+    servo_steps  {サーボ番号: 目標[step]}
+    servo_hold   力を入れておくサーボの番号。載せなかったサーボは力が抜ける
+    servo_move   目標へ動かしてよいか。False なら今の位置で止まっている
+    """
     out = [0] * SLOT_COUNT
     for motor, vel in (motor_vel or {}).items():
         base = (motor - 1) * SLOTS_PER_MOTOR
         out[base] = MODE_VEL
         out[base + 1] = _i16(vel / VEL_SCALE)
-    if io_enable:
-        out[SLOT_SERVO] = _i16(servo_deg * 10)
-        out[SLOT_DC1] = _i16(duty_percent[0] * 10)
-        out[SLOT_DC1 + 1] = _i16(duty_percent[1] * 10)
-        out[SLOT_FLAGS] = 1
+    for servo, steps in (servo_steps or {}).items():
+        out[SLOT_SERVO + servo - 1] = _i16(steps)
+    out[SLOT_SERVO_MASK] = sum(1 << (n - 1) for n in servo_hold)
+    out[SLOT_FLAGS] = int(servo_move)
     out[SLOT_HEARTBEAT] = heartbeat
     return out
 
@@ -74,14 +88,22 @@ class MotorFeedback:
 
 
 @dataclass
+class ServoFeedback:
+    position: int    # [step]。ESP32 が折り返しをつないだ値
+    online: bool
+    active: bool     # 力を入れて位置を保っている
+    fault: bool
+
+
+@dataclass
 class Feedback:
     motors: Dict[int, MotorFeedback]
-    servo_deg: float | None  # まだ出していなければ None
-    duty_percent: Tuple[float, float]
-    switches: Dict[str, bool]
+    servos: Dict[int, ServoFeedback]
+    fault_reason: str       # 止めたサーボのうち、番号が一番小さい物の理由
+    hottest: int            # 一番熱いサーボの温度 [℃]
     link_alive: bool
-    io_enabled: bool
-    io_latched: bool
+    moving_allowed: bool
+    latched: bool
     heartbeat: int
 
 
@@ -92,14 +114,12 @@ def decode_feedback(data: Sequence[int]) -> Feedback:
     for i in range(MAX_MOTORS):
         s = data[i * SLOTS_PER_MOTOR:(i + 1) * SLOTS_PER_MOTOR]
         motors[i + 1] = MotorFeedback(s[0], s[1], s[3] * POS_SCALE, s[4] * VEL_SCALE, s[5] * TORQUE_SCALE)
-    flags = data[SLOT_FLAGS]
-    return Feedback(
-        motors=motors,
-        servo_deg=None if data[SLOT_SERVO] < 0 else data[SLOT_SERVO] / 10,
-        duty_percent=(data[SLOT_DC1] / 10, data[SLOT_DC1 + 1] / 10),
-        switches={'sw2': bool(data[SLOT_SWITCH] & 1), 'sw3': bool(data[SLOT_SWITCH] & 2)},
-        link_alive=bool(flags & 1), io_enabled=bool(flags & 2), io_latched=bool(flags & 4),
-        heartbeat=data[SLOT_HEARTBEAT])
+    state, mask, flags = (data[i] & 0xFFFF for i in (SLOT_SERVO_STATE, SLOT_SERVO_MASK, SLOT_FLAGS))
+    servos = {i + 1: ServoFeedback(data[SLOT_SERVO + i], bool(state >> (i + 8) & 1), bool(state >> i & 1),
+                                   bool(mask >> i & 1)) for i in range(MAX_SERVOS)}
+    return Feedback(motors=motors, servos=servos, fault_reason=SERVO_FAULTS.get(flags >> 8, ''), hottest=mask >> 8,
+                    link_alive=bool(flags & 1), moving_allowed=bool(flags & 2), latched=bool(flags & 4),
+                    heartbeat=data[SLOT_HEARTBEAT])
 
 
 # ---- USBシリアルのフレーム（ros2can の frame_codec.py と同じ形。実機では ros2can が受け持つ） ----

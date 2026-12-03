@@ -1,3 +1,6 @@
 __pycache__/
 .pytest_cache/
 .pio/
+# CAD は大きく、公開するか決めていないので入れない
+*.step
+*.stp

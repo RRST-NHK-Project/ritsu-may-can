@@ -1,7 +1,8 @@
-"""PS4 コントローラ（DualShock 4、USB 有線、joy パッケージ）の読み取り。
+"""PS4 コントローラ（DualShock 4、joy パッケージ）の読み取り。本番は Bluetooth でつなぐ。
 
-番号は damiao_ctrl が 2026-10-14 に実機で確かめたもの（軸8本・ボタン13個）。
-Bluetooth や別のコントローラでは番号が変わるので、`ros2 topic echo /joy` で確かめること。
+番号は damiao_ctrl が 2026-10-14 に USB の有線で確かめたもの（軸8本・ボタン13個）。
+2026-12-11 に Bluetooth でも同じ番号で動いた（スティック・SHARE・OPTIONS・R1 で確認）。
+別のコントローラでは番号が変わるので、`ros2 topic echo /joy` で確かめること。
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ class Pad:
     def __init__(self, axes: Sequence[float], buttons: Sequence[int], deadzone: float = 0.15):
         if len(axes) < AXES_MIN or len(buttons) < BUTTONS_MIN:
             raise ValueError(
-                f'コントローラの軸が{len(axes)}本・ボタンが{len(buttons)}個です（PS4の有線なら8本・13個）。'
+                f'コントローラの軸が{len(axes)}本・ボタンが{len(buttons)}個です（PS4 なら8本・13個）。'
                 '別の機器を読んでいないか `ros2 topic echo /joy` で確かめてください')
         self._sticks = {}
         for name, (index, sign) in _STICKS.items():

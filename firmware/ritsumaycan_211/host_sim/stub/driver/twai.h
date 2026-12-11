@@ -19,7 +19,11 @@ enum twai_mode_t { TWAI_MODE_NORMAL };
 struct twai_general_config_t { uint32_t rx_queue_len; };
 struct twai_timing_config_t {};
 struct twai_filter_config_t {};
-struct twai_status_info_t { twai_state_t state; uint32_t msgs_to_tx; };
+struct twai_status_info_t {
+    twai_state_t state;
+    uint32_t msgs_to_tx, msgs_to_rx, tx_error_counter, rx_error_counter;
+    uint32_t tx_failed_count, rx_missed_count, arb_lost_count, bus_error_count;
+};
 #define TWAI_GENERAL_CONFIG_DEFAULT(tx, rx, mode) {((void)(tx), (void)(rx), (void)(mode), 5u)}
 #define TWAI_TIMING_CONFIG_1MBITS() {}
 #define TWAI_FILTER_CONFIG_ACCEPT_ALL() {}

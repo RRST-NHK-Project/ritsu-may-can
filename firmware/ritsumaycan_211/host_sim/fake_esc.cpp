@@ -118,20 +118,69 @@ void fakeEscRunaway(int motor, bool on) {
     g_escs.at(motor - 1).runaway = on;
 }
 
+// CAN の状態。本物の TWAI と同じく、入れた直後は停止。Bus-Off → twai_initiate_recovery() → 復帰中 → 停止
+// → twai_start() で動き出す
+namespace {
+twai_state_t g_can_state = TWAI_STATE_STOPPED;
+uint32_t g_recovered_at_ms = 0;
+uint32_t g_bus_errors = 0, g_tec = 0;
+} // namespace
+
 esp_err_t twai_driver_install(const twai_general_config_t *, const twai_timing_config_t *, const twai_filter_config_t *) {
     std::lock_guard<std::mutex> l(g_mtx);
     init();
+    g_can_state = TWAI_STATE_STOPPED;
     return ESP_OK;
 }
+namespace {
+void canStep(uint32_t now) {
+    if (g_can_state == TWAI_STATE_RECOVERING && now >= g_recovered_at_ms) g_can_state = TWAI_STATE_STOPPED;
+}
+} // namespace
+
+void fakeCanBusOff() {
+    std::lock_guard<std::mutex> l(g_mtx);
+    g_can_state = TWAI_STATE_BUS_OFF;
+    g_bus_errors += 32;
+    g_tec = 255;
+}
+
 esp_err_t twai_driver_uninstall() { return ESP_OK; }
-esp_err_t twai_start() { return ESP_OK; }
-esp_err_t twai_stop() { return ESP_OK; }
-esp_err_t twai_initiate_recovery() { return ESP_OK; }
-esp_err_t twai_get_status_info(twai_status_info_t *s) { *s = {TWAI_STATE_RUNNING, 0}; return ESP_OK; }
+esp_err_t twai_start() {
+    std::lock_guard<std::mutex> l(g_mtx);
+    canStep(millis());
+    if (g_can_state != TWAI_STATE_STOPPED) return ESP_FAIL;
+    g_can_state = TWAI_STATE_RUNNING;
+    return ESP_OK;
+}
+esp_err_t twai_stop() {
+    std::lock_guard<std::mutex> l(g_mtx);
+    g_can_state = TWAI_STATE_STOPPED;
+    return ESP_OK;
+}
+esp_err_t twai_initiate_recovery() {
+    std::lock_guard<std::mutex> l(g_mtx);
+    if (g_can_state != TWAI_STATE_BUS_OFF) return ESP_FAIL;
+    g_can_state = TWAI_STATE_RECOVERING;
+    g_recovered_at_ms = millis() + 2; // 1Mbps で 128×11 ビット ≒ 1.4ms
+    g_tec = 0;
+    return ESP_OK;
+}
+esp_err_t twai_get_status_info(twai_status_info_t *s) {
+    std::lock_guard<std::mutex> l(g_mtx);
+    canStep(millis());
+    *s = {};
+    s->state = g_can_state;
+    s->tx_error_counter = g_tec;
+    s->bus_error_count = g_bus_errors;
+    return ESP_OK;
+}
 
 esp_err_t twai_transmit(const twai_message_t *m, uint32_t) {
     std::lock_guard<std::mutex> l(g_mtx);
     const uint32_t now = millis();
+    canStep(now);
+    if (g_can_state != TWAI_STATE_RUNNING) return ESP_FAIL; // Bus-Off・復帰中・停止の間は何も送れない
     bool ack = false;
     for (Esc &e : g_escs) {
         if (!e.power) continue;

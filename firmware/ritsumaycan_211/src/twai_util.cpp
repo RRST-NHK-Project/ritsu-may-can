@@ -7,12 +7,14 @@
 #include "twai_util.hpp"
 #include "config.hpp"
 #include "defs.hpp"
+#include <algorithm>
 
 namespace {
 
 uint32_t g_rx_queue_len = 0;      // 入れ直しの時に同じ設定で入れるため覚えておく
 uint32_t g_send_fail_count = 0;
 uint32_t g_reinstall_count = 0;
+uint32_t g_bus_off_count = 0;     // Bus-Offから戻した回数
 
 } // namespace
 
@@ -47,8 +49,13 @@ bool twaiInstall(uint32_t rx_queue_len) {
 // Bus-Offにもならず、twai_transmit()がタイムアウトを返し続けるだけになる(エラー状態の
 // 監視だけでは気付けない)。送信待ちの数(msgs_to_tx)が一定時間変わらなければ、止まった
 // とみなしてドライバを入れ直す(待っていたフレームは捨てる)。
+//
+// 見る間隔は10ms。Bus-Offから戻ると TWAI は「停止」になり、もう一度 twai_start() が要る。
+// 100msごとに見ていた時は、Bus-Off → 戻す → 開始 まで最大約200ms送れず、その間に DAMIAO が
+// 自分のタイムアウト(DAMIAO_MOTOR_TIMEOUT_MS=100ms)で「通信喪失」になっていた
+// (2026-12-11 実機。2台同時に160ms返事が途切れた)。
 void twaiRecoverIfNeeded() {
-    constexpr uint32_t CHECK_PERIOD_MS = 100;
+    constexpr uint32_t CHECK_PERIOD_MS = 10;
     constexpr uint32_t STUCK_THRESHOLD_MS = 300; // msgs_to_txが変わらないまま許す時間
     static uint32_t last_check_ms = 0;
     static uint32_t last_msgs_to_tx_change_ms = 0;
@@ -66,6 +73,7 @@ void twaiRecoverIfNeeded() {
     }
     if (status.state == TWAI_STATE_BUS_OFF) {
         twai_initiate_recovery();
+        g_bus_off_count++;
         return;
     }
     if (status.state == TWAI_STATE_STOPPED) {
@@ -101,4 +109,16 @@ uint32_t twaiSendFailCount() {
 
 uint32_t twaiReinstallCount() {
     return g_reinstall_count;
+}
+
+void twaiDiagSlots(int16_t *out) {
+    twai_status_info_t s{};
+    if (twai_get_status_info(&s) != ESP_OK) {
+        s.state = TWAI_STATE_STOPPED;
+    }
+    out[0] = (int16_t)((int)s.state + 10 * (int)std::min<uint32_t>(s.msgs_to_tx, 99));
+    out[1] = (int16_t)std::min<uint32_t>(s.tx_error_counter, 32767);
+    out[2] = (int16_t)std::min<uint32_t>(s.rx_error_counter, 32767);
+    out[3] = (int16_t)std::min<uint32_t>(s.bus_error_count, 32767);
+    out[4] = (int16_t)(std::min<uint32_t>(g_bus_off_count, 99) + 100 * std::min<uint32_t>(g_reinstall_count, 327));
 }

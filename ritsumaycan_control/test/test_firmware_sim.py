@@ -1,9 +1,10 @@
 """本物のファームのソース（firmware/ritsumaycan_211/src）を PC 用にビルドし、フレームでつないで確かめる。
 
 slots.py とファームの割り当てが一致していること、止める決まりが働くことを見る。
-実時間で動くので1分弱かかる。g++ と make が無ければ飛ばす。
+実時間で動くので30秒ほどかかる。g++ と make が無ければ飛ばす。
 """
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -12,12 +13,21 @@ import time
 import pytest
 from conftest import FIRMWARE
 
-from ritsumaycan_control import slots, sts_tool
+from ritsumaycan_control import slots
 
 SIM_DIR = os.path.join(FIRMWARE, 'host_sim')
 pytestmark = pytest.mark.skipif(not (shutil.which('g++') and shutil.which('make')), reason='g++ と make が要る')
-ALL = range(1, 9)
-Z = 2  # 多回転のサーボ
+MD_PWM_MAX = 255  # MD_PWM_RESOLUTION 8bit
+
+
+def _config(name):
+    with open(os.path.join(FIRMWARE, 'src', 'config.hpp'), encoding='utf-8') as f:
+        return int(re.search(rf'^#define {name} (\d+)', f.read(), re.M).group(1))
+
+
+MD_SUPPLY_MV, DC_MAX_MV = _config('MD_SUPPLY_MV'), _config('DC_MAX_MV')
+with open(os.path.join(FIRMWARE, 'src', 'config.hpp'), encoding='utf-8') as _f:
+    MOTOR1_MAX_VEL = float(re.search(r'\{0x01, 0x021, ([\d.]+)f\}', _f.read()).group(1))  # DAMIAO_MOTORS の1行目の3列目
 
 
 @pytest.fixture(scope='module')
@@ -36,7 +46,7 @@ class Board:
         os.close(r)
         self.ctl = os.fdopen(w, 'w', buffering=1)
         self.ctl.write(setup)
-        self.vel, self.servo, self.hold, self.move = {}, {}, (), False
+        self.vel, self.servo, self.dc, self.move = {}, {}, {}, False
         self.alive, self.hb, self.zeros = True, 0, False
         self.fb = None
         self.ids = set()
@@ -52,7 +62,7 @@ class Board:
                 self._frame = [0] * 24
             elif self.alive:
                 self.hb = slots.next_heartbeat(self.hb)
-                self._frame = slots.encode_command(self.hb, self.vel, self.servo, self.hold, self.move)
+                self._frame = slots.encode_command(self.hb, self.vel, self.servo, self.dc, self.move)
             try:
                 self.p.stdin.write(slots.encode_frame(211, self._frame))
             except (BrokenPipeError, ValueError):
@@ -73,10 +83,10 @@ class Board:
     def do(self, line):
         self.ctl.write(line + '\n')
 
-    def shafts(self):
-        """サーボの軸の、実際の角度 [step]（何回転でも数えた値）。"""
-        self.do('turns 0')
-        return dict(enumerate(map(int, self.p.stderr.readline().split()), 1))
+    def io(self):
+        """ピンの出力: (MD1 の符号つきデューティ, MD2, サーボ1 のパルス幅[us], サーボ2)。出していなければ -9999 / -1。"""
+        self.do('io 0')
+        return tuple(map(int, self.p.stderr.readline().split()))
 
     def until(self, cond, timeout):
         end = time.monotonic() + timeout
@@ -85,14 +95,6 @@ class Board:
                 return time.monotonic()
             time.sleep(0.005)
         raise AssertionError(f'{timeout}秒以内に条件を満たさない: {self.fb}')
-
-    def engage(self):
-        """全サーボに、今の位置で力を入れて動かせる状態にする。"""
-        self.until(lambda f: all(f.servos[n].online for n in ALL), 3.0)
-        self.hold = set(ALL)
-        self.until(lambda f: all(f.servos[n].active for n in ALL), 3.0)
-        self.servo = {n: self.fb.servos[n].position for n in ALL}
-        self.move = True
 
     def close(self):
         self._run = False
@@ -117,9 +119,9 @@ def test_motor_slots_and_limit(board):
     time.sleep(0.3)
     assert board.fb.motors[1].position > p
     board.vel = {1: 60.0}
-    board.until(lambda f: f.motors[1].velocity > 9.5 and f.motors[2].state == 0, 1.5)
+    board.until(lambda f: f.motors[1].velocity > MOTOR1_MAX_VEL - 0.5 and f.motors[2].state == 0, 1.5)
     time.sleep(0.5)
-    assert board.fb.motors[1].velocity < 10.5      # DAMIAO_MOTORS の3列目
+    assert board.fb.motors[1].velocity < MOTOR1_MAX_VEL + 0.5
 
 
 def test_runaway_is_stopped(board):
@@ -144,134 +146,96 @@ def test_esc_power_loss(board):
     assert board.fb.motors[2].state == 15 and abs(board.fb.motors[2].velocity) < 0.1  # 電源が戻っても動かない
 
 
-# ---------------- サーボ ----------------
+def test_can_bus_off_is_recovered_before_the_motors_time_out(board):
+    """2026-12-11 の実機: CAN の返事が2台同時に160ms途切れ、DAMIAO が自分のタイムアウト(100ms)で「通信喪失」になった。
+    Bus-Off から戻すと TWAI は停止になり、開始し直すまで送れない。100msごとに見ていた時は約200ms送れなかった。"""
+    can = board.fb.can
+    assert (can.state, can.queued, can.tx_errors, can.bus_errors, can.bus_offs, can.reinstalls) == (1, 0, 0, 0, 0, 0)
+    board.vel = {1: 2.0, 2: -1.0}
+    board.until(lambda f: f.motors[1].state == 1 and f.motors[2].state == 1 and abs(f.motors[1].velocity - 2.0) < 0.15, 2.0)
+    board.do('busoff 0')
+    board.until(lambda f: f.can.bus_offs == 1, 1.0)
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:  # 「通信喪失」(13)にならずに動き続ける
+        assert board.fb.motors[1].state == 1 and board.fb.motors[2].state == 1, board.fb
+        time.sleep(0.005)
+    can = board.fb.can
+    assert can.state == 1 and can.bus_errors >= 32 and can.bus_offs == 1 and can.reinstalls == 0
+    assert abs(board.fb.motors[1].velocity - 2.0) < 0.15
 
-@pytest.mark.parametrize('echo', [0, 1])
-def test_taking_hold_does_not_move_and_targets_are_followed(board, echo):
-    board.do(f'echo {echo}')
-    board.until(lambda f: all(f.servos[n].online for n in ALL), 3.0)
-    before = board.shafts()
-    board.engage()
+
+# ---------------- 手先（DC・PWM サーボ） ----------------
+
+def test_nothing_is_driven_before_the_pc_says_so(board):
+    assert board.io() == (0, 0, -1, -1)  # MD は0、サーボの線はつないでいない
+    board.servo, board.dc = {1: 100.0}, {1: 2.0}
     time.sleep(0.3)
-    assert board.shafts() == pytest.approx(before, abs=2)
-    for n in ALL:
-        board.servo[n] += 100 * n
-    board.until(lambda f: all(abs(f.servos[n].position - board.servo[n]) <= 2 for n in ALL), 4.0)
-    moved = {n: s - before[n] for n, s in board.shafts().items()}
-    assert moved == pytest.approx({n: 100 * n for n in ALL}, abs=4)
+    assert board.io() == (0, 0, -1, -1) and board.fb.servo_deg == {1: None, 2: None}  # move が無い
 
 
-def test_multi_turn_servo_goes_round_and_comes_back(board):
-    before = board.shafts()[Z]
-    board.engage()
-    start = board.fb.servos[Z].position
-    board.servo[Z] = start - 9000  # 2回転以上
-    board.until(lambda f: f.servos[Z].position <= start - 8990, 5.0)
-    assert board.shafts()[Z] - before == pytest.approx(-9000, abs=5)
-    # 一度止めて力を抜き、手で少し動かし、入れ直しても、位置の数え方が続いている
-    board.move, board.hold = False, ()
-    board.until(lambda f: not f.servos[Z].active, 1.0)
-    board.do(f'push {Z} 700')
+def test_dc_voltage_becomes_duty_with_limit_and_slew(board):
+    board.move = True
+    board.dc = {1: 3.0, 2: -1.5}
+    t0 = time.monotonic()
+    t = board.until(lambda f: f.dc_volt == {1: 3.0, 2: -1.5}, 1.0) - t0
+    assert 0.07 < t < 0.3  # 3V まで 30mV/ms で約0.1秒
+    md1, md2, _, _ = board.io()
+    assert md1 == round(3000 * MD_PWM_MAX / MD_SUPPLY_MV) and md2 == -round(1500 * MD_PWM_MAX / MD_SUPPLY_MV)
+    board.dc = {1: 9.0}
+    board.until(lambda f: f.dc_volt[1] == DC_MAX_MV / 1000, 1.0)  # DC_MAX_MV で止まる
     time.sleep(0.2)
-    here = board.shafts()[Z]
-    board.engage()
+    assert board.fb.dc_volt[1] == DC_MAX_MV / 1000 and board.io()[0] == round(DC_MAX_MV * MD_PWM_MAX / MD_SUPPLY_MV)
+
+
+def test_servo_first_jumps_then_moves_slowly_and_is_held(board):
+    board.move, board.servo = True, {1: 100.0}
+    board.until(lambda f: f.servo_deg[1] == 100.0, 0.5)  # 初めは今の角度が分からないので、すぐその角度
+    io = board.io()  # パルス幅は 14bit の PWM で約1.2us 刻み
+    assert io[2] == pytest.approx(500 + 2000 * 100 / 270, abs=2) and io[3] == -1  # サーボ2 は出さない
+    board.servo = {1: 190.0}
+    t = time.monotonic()
+    assert board.until(lambda f: f.servo_deg[1] == 190.0, 1.0) - t == pytest.approx(0.5, abs=0.12)  # 180度/秒
+    board.servo = {1: 400.0}
+    board.until(lambda f: f.servo_deg[1] == 270.0, 1.0)  # 範囲の外は丸める
+    board.move = False
+    board.servo = {1: 10.0}
     time.sleep(0.3)
-    assert board.shafts()[Z] == pytest.approx(here, abs=2)
-    assert board.fb.servos[Z].position == pytest.approx(start - 9000 + 700, abs=5)
-    board.servo[Z] = start
-    board.until(lambda f: abs(f.servos[Z].position - start) < 3, 5.0)
-    assert board.shafts()[Z] == pytest.approx(before, abs=8)
+    assert board.fb.servo_deg[1] == 270.0 and board.io()[2] == pytest.approx(2500, abs=2)  # 止めても信号は保つ
 
 
-def test_speed_limit(board):
-    board.engage()
-    p0, t0 = board.fb.servos[Z].position, time.monotonic()
-    board.servo[Z] = p0 + 6000
-    t = board.until(lambda f: f.servos[Z].position >= p0 + 5900, 4.0) - t0
-    assert t > 5900 / 3000 * 0.95  # STS_SERVOS の速さ 3000 step/s
-
-
-def test_servo_that_restarted_is_not_driven(board):
-    """サーボだけ電源が入り直すと、中の回転数がずれる。気づかずに目標を送ると1回転以上走る。"""
-    board.engage()
-    start = board.fb.servos[Z].position
-    board.servo[Z] = start + 9000
-    board.until(lambda f: f.servos[Z].position > start + 5000, 4.0)  # 1回転より先で、まだ動いている途中
-    board.do(f'servo_off {Z}')
-    before = board.shafts()[Z]
-    time.sleep(0.03)
-    board.do(f'servo_on {Z}')
-    board.until(lambda f: f.servos[Z].fault, 0.5)
-    assert '電源が入り直した' in board.fb.fault_reason and board.fb.servos[1].active
-    time.sleep(0.5)
-    assert board.shafts()[Z] == pytest.approx(before, abs=2)
-    board.move, board.hold = False, ()  # 力を抜く指示で解ける
-    board.until(lambda f: not f.servos[Z].fault, 1.0)
-
-
-def test_servo_lost(board):
-    board.engage()
-    board.do('servo_off 4')
-    board.until(lambda f: f.servos[4].fault and not f.servos[4].online, 1.0)
-    assert '返事が途絶えた' in board.fb.fault_reason
-    board.do('servo_on 4')
-    board.until(lambda f: f.servos[4].online, 1.0)
-    time.sleep(0.2)
-    assert board.fb.servos[4].fault and not board.fb.servos[4].active
-
-
-def test_a_few_lost_packets_are_not_a_fault(board):
-    board.engage()
-    start = board.fb.servos[Z].position
-    board.servo[Z] = start + 2000
-    for _ in range(4):
-        board.do('drop 2')
-        time.sleep(0.15)
-    board.until(lambda f: abs(f.servos[Z].position - start - 2000) < 3, 2.0)
-    assert not any(s.fault for s in board.fb.servos.values())
-
-
-def test_servo_own_fault(board):
-    board.engage()
-    board.do('status 6 32')
-    board.until(lambda f: f.servos[6].fault, 0.5)
-    assert 'かけすぎ' in board.fb.fault_reason
-
-
-def test_wrong_turn_setting_gets_no_torque(sim_path):
-    b = Board(sim_path, f'single {Z} 1\n')
-    try:
-        b.hold = set(ALL)
-        b.until(lambda f: f.servos[Z].fault and f.servos[1].active, 3.0)
-        assert '設定' in b.fb.fault_reason and not b.fb.servos[Z].active
-    finally:
-        b.close()
+def test_switch(board):
+    board.do('sw 3 1')
+    board.until(lambda f: f.sw3, 0.5)
+    board.do('sw 3 0')
+    board.until(lambda f: not f.sw3, 0.5)
 
 
 # ---------------- 途絶 ----------------
 
 def _moving(board):
-    board.engage()
+    board.move = True
     board.vel = {1: 3.0, 2: -2.0}
-    board.servo[Z] += 20000
-    z = board.fb.servos[Z].position
-    board.until(lambda f: f.motors[1].velocity > 2.5 and f.servos[Z].position > z + 500, 2.0)
+    board.servo = {1: 100.0, 2: 50.0}
+    board.dc = {1: 2.0, 2: -2.0}
+    board.until(lambda f: f.motors[1].velocity > 2.5 and f.dc_volt == {1: 2.0, 2: -2.0} and f.servo_deg[2] == 50.0, 2.0)
+    board.servo = {1: 250.0, 2: 50.0}
 
 
 def _assert_stopped(board):
-    z = board.fb.servos[Z].position
-    time.sleep(0.4)
+    deg = board.fb.servo_deg[1]
+    time.sleep(0.3)
     f = board.fb
-    assert f.latched and not f.moving_allowed and abs(f.servos[Z].position - z) <= 2
+    assert f.latched and not f.moving and f.dc_volt == {1: 0.0, 2: 0.0} and f.servo_deg[1] == deg
     assert all(f.motors[m].state == 15 for m in (1, 2)), f
-    assert all(f.servos[n].active for n in ALL)  # サーボは力を入れたまま止まる
+    md1, md2, us1, us2 = board.io()
+    assert md1 == md2 == 0 and us1 > 0 and us2 > 0  # サーボの信号は止めない（止めると力が抜ける）
 
 
 def test_dead_node_is_noticed_even_if_ros2can_keeps_resending(board):
     _moving(board)
     board.alive = False  # 同じフレームは届き続ける
     t = time.monotonic()
-    assert 0.2 < board.until(lambda f: not f.moving_allowed, 1.0) - t < 0.45
+    assert 0.2 < board.until(lambda f: not f.moving, 1.0) - t < 0.45
     time.sleep(0.2)
     _assert_stopped(board)
     board.alive = True   # ノードが「動け」のまま戻ってきても動かない
@@ -285,7 +249,7 @@ def test_dead_node_is_noticed_even_if_ros2can_keeps_resending(board):
 @pytest.mark.parametrize('zeros_sec', [0.1, 1.0])
 def test_ros2can_restart_does_not_unlock(board, zeros_sec):
     """ros2can は起動直後に全部0を送る。それを「人が止めた」と読むと、次の指令で動き出す（2026-11-07 の実例）。
-    サーボの力も抜いてはいけない。"""
+    サーボの信号も止めてはいけない。"""
     _moving(board)
     board.alive = False
     time.sleep(0.6)
@@ -294,47 +258,3 @@ def test_ros2can_restart_does_not_unlock(board, zeros_sec):
     board.zeros, board.alive = False, True
     time.sleep(0.3)
     _assert_stopped(board)
-
-
-# ---------------- sts_tool ----------------
-
-class Pipe:
-    """host_sim --sts-only（サーボの線だけ）を、pyserial の Serial の代わりにする。"""
-
-    def __init__(self, path):
-        self.p = subprocess.Popen([path, '--sts-only'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-        os.set_blocking(self.p.stdout.fileno(), False)
-
-    def write(self, b): self.p.stdin.write(b)
-    def read(self, n): time.sleep(0.001); return self.p.stdout.read(n) or b''
-    def reset_input_buffer(self): self.p.stdout.read(4096)
-
-
-def test_sts_tool(sim_path, capsys):
-    pipe = Pipe(sim_path)
-    bus = sts_tool.Bus(pipe)
-
-    def tool(*argv):
-        code = sts_tool.run(bus, sts_tool.parse(list(argv)))
-        return code, capsys.readouterr().out
-    try:
-        code, out = tool('scan')
-        assert code == 0 and [line.split()[1] for line in out.splitlines()] == [str(n) for n in ALL]
-        assert '多回転' in out.splitlines()[1] and '1回転' in out.splitlines()[0]
-        assert tool('set-id', '--id', '1', '--new-id', '2')[0] == 1  # 既にいる番号
-        assert tool('set-id', '--id', '1', '--new-id', '12')[0] == 0
-        assert tool('read', '--id', '1')[0] == 1 and tool('read', '--id', '12')[0] == 0
-        code, out = tool('multi-turn', '--id', '12', '--on')
-        assert code == 0 and '多回転' in out
-        code, out = tool('multi-turn', '--id', '12', '--off')
-        assert code == 0 and '1回転' in out
-        for n in ('4', '2'):  # 1回転と多回転
-            before = sts_tool.decode(*bus.read(int(n), 56, 2))
-            assert tool('nudge', '--id', n, '--steps', '-80')[0] == 0
-            after = sts_tool.decode(*bus.read(int(n), 56, 2))
-            assert after - (2048 if n == '2' else before) == pytest.approx(-80, abs=2)
-            assert bus.read(int(n), 40, 1) == b'\0'
-        with pytest.raises(SystemExit):
-            sts_tool.parse(['nudge', '--id', '2', '--steps', '4000'])
-    finally:
-        pipe.p.kill()

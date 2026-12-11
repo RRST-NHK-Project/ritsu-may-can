@@ -6,21 +6,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 SLOT_COUNT = 24
 SLOTS_PER_MOTOR = 6
 MAX_MOTORS = 2
-MAX_SERVOS = 8
+MAX_SERVOS = 2
+MAX_DCS = 2
 
 SLOT_SERVO = 12
-SLOT_SERVO_STATE = 20
-SLOT_SERVO_MASK = 21
+SLOT_DC = 14
+SLOT_SWITCH = 16
+SLOT_CAN = 17      # 17〜21 は CAN の診断（ESP32 → PC だけ）
 SLOT_FLAGS = 22
 SLOT_HEARTBEAT = 23
 
 HEARTBEAT_MAX = 30000
-SERVO_STEPS = 4096  # サーボ1回転
 
 MODE_DISABLE = 0
 MODE_VEL = 1
@@ -39,11 +40,7 @@ STATE_NAMES = {
 }
 
 
-# 止めたサーボの理由。ファームの sts_task.hpp の StsFault と一致させること
-SERVO_FAULTS = {
-    1: '返事が途絶えた（電源・線・ID）', 2: '動かしている間に電源が入り直した', 3: '多回転の設定がファームの表と合わない',
-    4: '回転数の数え直しに失敗した', 5: '電圧の異常', 6: 'エンコーダの異常', 7: '熱すぎる', 8: '電流の流れすぎ', 9: '力のかけすぎ',
-}
+CAN_STATE_NAMES = {0: '停止', 1: '動作中', 2: 'Bus-Off', 3: '復帰中'}
 
 
 def _i16(value: float) -> int:
@@ -56,24 +53,27 @@ def next_heartbeat(value: int) -> int:
 
 
 def encode_command(heartbeat: int, motor_vel: Dict[int, float] | None = None,
-                   servo_steps: Dict[int, float] | None = None, servo_hold: Iterable[int] = (),
-                   servo_move: bool = False) -> List[int]:
+                   servo_deg: Dict[int, float] | None = None, dc_volt: Dict[int, float] | None = None,
+                   move: bool = False) -> List[int]:
     """指令24個を作る。
 
-    motor_vel    {モータ番号: 速度[rad/s]}。載せなかったモータは脱力
-    servo_steps  {サーボ番号: 目標[step]}
-    servo_hold   力を入れておくサーボの番号。載せなかったサーボは力が抜ける
-    servo_move   目標へ動かしてよいか。False なら今の位置で止まっている
+    motor_vel  {モータ番号: 速度[rad/s]}。載せなかったモータは脱力
+    servo_deg  {サーボ番号: 角度[度]}。載せたサーボにだけ信号を出す（ファームの角度。0〜回る角度）
+    dc_volt    {DC番号: 電圧[V]}
+    move       DC とサーボを動かしてよいか。False ならサーボはその角度を保ち、DC は止まる
     """
     out = [0] * SLOT_COUNT
     for motor, vel in (motor_vel or {}).items():
         base = (motor - 1) * SLOTS_PER_MOTOR
         out[base] = MODE_VEL
         out[base + 1] = _i16(vel / VEL_SCALE)
-    for servo, steps in (servo_steps or {}).items():
-        out[SLOT_SERVO + servo - 1] = _i16(steps)
-    out[SLOT_SERVO_MASK] = sum(1 << (n - 1) for n in servo_hold)
-    out[SLOT_FLAGS] = int(servo_move)
+    flags = int(move)
+    for servo, deg in (servo_deg or {}).items():
+        out[SLOT_SERVO + servo - 1] = _i16(deg * 10)
+        flags |= 1 << servo
+    for dc, volt in (dc_volt or {}).items():
+        out[SLOT_DC + dc - 1] = _i16(volt * 1000)
+    out[SLOT_FLAGS] = flags
     out[SLOT_HEARTBEAT] = heartbeat
     return out
 
@@ -88,23 +88,32 @@ class MotorFeedback:
 
 
 @dataclass
-class ServoFeedback:
-    position: int    # [step]。ESP32 が折り返しをつないだ値
-    online: bool
-    active: bool     # 力を入れて位置を保っている
-    fault: bool
+class CanStatus:
+    """ESP32 の CAN の診断（frame_data.hpp の 17〜21）。回数は ESP32 の起動から数える。"""
+    state: int        # 0=停止 1=動作中 2=Bus-Off 3=復帰中
+    queued: int       # 送信待ちのフレーム数
+    tx_errors: int    # 送信エラーカウンタ（256 で Bus-Off）
+    rx_errors: int    # 受信エラーカウンタ
+    bus_errors: int   # バスエラーの回数
+    bus_offs: int     # Bus-Off から戻した回数
+    reinstalls: int   # 送信が止まったのでドライバを入れ直した回数
+
+    def text(self) -> str:
+        return (f'{CAN_STATE_NAMES.get(self.state, self.state)} エラー 送信{self.tx_errors}・受信{self.rx_errors}、'
+                f'起動から バスエラー{self.bus_errors}回・Bus-Off{self.bus_offs}回・入れ直し{self.reinstalls}回')
 
 
 @dataclass
 class Feedback:
     motors: Dict[int, MotorFeedback]
-    servos: Dict[int, ServoFeedback]
-    fault_reason: str       # 止めたサーボのうち、番号が一番小さい物の理由
-    hottest: int            # 一番熱いサーボの温度 [℃]
+    servo_deg: Dict[int, Optional[float]]  # 今出している角度。まだ出していなければ None
+    dc_volt: Dict[int, float]              # 今出している電圧
+    sw3: bool
     link_alive: bool
-    moving_allowed: bool
+    moving: bool
     latched: bool
     heartbeat: int
+    can: Optional[CanStatus] = None
 
 
 def decode_feedback(data: Sequence[int]) -> Feedback:
@@ -114,12 +123,16 @@ def decode_feedback(data: Sequence[int]) -> Feedback:
     for i in range(MAX_MOTORS):
         s = data[i * SLOTS_PER_MOTOR:(i + 1) * SLOTS_PER_MOTOR]
         motors[i + 1] = MotorFeedback(s[0], s[1], s[3] * POS_SCALE, s[4] * VEL_SCALE, s[5] * TORQUE_SCALE)
-    state, mask, flags = (data[i] & 0xFFFF for i in (SLOT_SERVO_STATE, SLOT_SERVO_MASK, SLOT_FLAGS))
-    servos = {i + 1: ServoFeedback(data[SLOT_SERVO + i], bool(state >> (i + 8) & 1), bool(state >> i & 1),
-                                   bool(mask >> i & 1)) for i in range(MAX_SERVOS)}
-    return Feedback(motors=motors, servos=servos, fault_reason=SERVO_FAULTS.get(flags >> 8, ''), hottest=mask >> 8,
-                    link_alive=bool(flags & 1), moving_allowed=bool(flags & 2), latched=bool(flags & 4),
-                    heartbeat=data[SLOT_HEARTBEAT])
+    flags = data[SLOT_FLAGS]
+    return Feedback(
+        motors=motors,
+        servo_deg={i + 1: None if data[SLOT_SERVO + i] < 0 else data[SLOT_SERVO + i] / 10 for i in range(MAX_SERVOS)},
+        dc_volt={i + 1: data[SLOT_DC + i] / 1000 for i in range(MAX_DCS)},
+        sw3=bool(data[SLOT_SWITCH] & 1), link_alive=bool(flags & 1), moving=bool(flags & 2), latched=bool(flags & 4),
+        heartbeat=data[SLOT_HEARTBEAT],
+        can=CanStatus(state=data[SLOT_CAN] % 10, queued=data[SLOT_CAN] // 10, tx_errors=data[SLOT_CAN + 1],
+                      rx_errors=data[SLOT_CAN + 2], bus_errors=data[SLOT_CAN + 3],
+                      bus_offs=data[SLOT_CAN + 4] % 100, reinstalls=data[SLOT_CAN + 4] // 100))
 
 
 # ---- USBシリアルのフレーム（ros2can の frame_codec.py と同じ形。実機では ros2can が受け持つ） ----

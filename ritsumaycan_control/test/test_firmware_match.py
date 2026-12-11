@@ -14,21 +14,28 @@ def _table(name):
     return re.search(rf'#define {name} \{{.*?^\}}', _source(), re.S | re.M).group(0)
 
 
+def _define(name):
+    return float(re.search(rf'^#define {name} ([\d.]+)f?\b', _source(), re.M).group(1))
+
+
 def test_device_id_and_motors():
     y = shipped()
-    assert y['device_id'] == int(re.search(r'^#define DEVICE_ID (\d+)', _source(), re.M).group(1))
+    assert y['device_id'] == _define('DEVICE_ID')
     fw = [float(v) for v in re.findall(r'\{0x\w+, 0x\w+, ([\d.]+)f\}', _table('DAMIAO_MOTORS'))]
     assert {a['damiao']: a['fw_max_vel'] for a in y['axes'].values() if 'damiao' in a} == dict(enumerate(fw, 1))
 
 
 def test_servos():
-    rows = re.findall(r'\{\d+,\s*(true|false),\s*\d+,\s*\d+,\s*(\d+),\s*\d+\}', _table('STS_SERVOS'))
-    fw = {i: (m == 'true', int(v)) for i, (m, v) in enumerate(rows, 1)}
-    assert fw == {a['servo']: (a.get('multi_turn', False), a['fw_max_vel'])
-                  for a in shipped()['axes'].values() if 'servo' in a}
+    rows = re.findall(r'\{(\d+), (\d+), ([\d.]+)f, ([\d.]+)f, ([\d.]+)f, ([\d.]+)f\}', _table('PWM_SERVOS'))
+    fw = {i: (float(lo), float(hi), float(speed)) for i, (_, _, _, lo, hi, speed) in enumerate(rows, 1)}
+    for a in shipped()['axes'].values():
+        if 'servo' in a:
+            lo, hi, speed = fw[a['servo']]
+            assert a['fw_max_vel'] == speed
+            assert lo <= a['center'] + min(a['range']) and a['center'] + max(a['range']) <= hi  # unit が deg の時
 
 
-def test_fault_codes_are_listed_in_slots():
-    from ritsumaycan_control.slots import SERVO_FAULTS
-    names = re.findall(r'^\s+(STS_\w+)(?: = 0)?,', _source('sts_task.hpp'), re.M)
-    assert names[0] == 'STS_OK' and set(SERVO_FAULTS) == set(range(1, len(names)))
+def test_dc_voltage():
+    for a in shipped()['axes'].values():
+        if 'dc' in a:
+            assert a['fw_max_volt'] * 1000 == _define('DC_MAX_MV')

@@ -3,17 +3,13 @@
 // control-fd に1行ずつ書くと、壊れ方をまねできる:
 //   esc_off 2 / esc_on 2     モータ2のESCの電源を切る / 入れる
 //   runaway 2 / recover 2    モータ2が指令を無視して逆向きに回る / 元に戻す
-//   servo_off 2 / servo_on 2 サーボ2の電源を切る / 入れる
-//   block 2 1 / block 2 0    サーボ2が何かに当たって動けない / 外れる
-//   push 2 500               力の抜けたサーボ2を手で500step動かす
-//   status 2 32              サーボ2が故障を返す（32=過負荷）
-//   single 2 1               サーボ2の多回転の設定が外れている
-//   echo 1 / drop 3          送った物が自分にも聞こえる / まとめて書く命令を3回取りこぼす
-//   turns 0                  サーボの軸の実際の角度を stderr に出す
-//   --sts-only を付けると、ファームは動かさず、サーボの線だけを stdin/stdout につなぐ（sts_tool の試験用）
+//   sw 3 1 / sw 3 0          SW3 を押す / 離す
+//   busoff 0                 CAN を Bus-Off にする（ファームが戻して開始し直すまで何も送れない）
+//   io 0                     ピンの出力を stderr に1行で出す（MD1・MD2 の向きとデューティ、サーボ1・2 のパルス幅[us]、
+//                            つながっていない線は -1）
 #include "Arduino.h"
+#include "defs.hpp"
 #include "fake_esc.hpp"
-#include "fake_sts.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -27,6 +23,23 @@ HostSerial Serial;
 
 namespace {
 const auto g_t0 = std::chrono::steady_clock::now();
+std::atomic<int> g_pin[64];
+std::atomic<int> g_ledc[8];       // チャンネルごとのデューティ
+std::atomic<int> g_ledc_bits[8];
+std::atomic<int> g_ledc_freq[8];
+std::atomic<int> g_attached[64];  // ピンにつないだチャンネル（つないでいなければ -1）
+
+void printIo() {
+    auto us = [](int pin) {
+        const int ch = g_attached[pin];
+        return ch < 0 ? -1 : (int)std::lround(g_ledc[ch] * 1e6 / g_ledc_freq[ch] / ((1 << g_ledc_bits[ch]) - 1));
+    };
+    auto md = [](int pwm, int dir) {
+        const int ch = g_attached[pwm];
+        return ch < 0 ? -9999 : (g_pin[dir] ? 1 : -1) * g_ledc[ch];
+    };
+    fprintf(stderr, "%d %d %d %d\n", md(MD1P, MD1D), md(MD2P, MD2D), us(SERVO1), us(SERVO2));
+}
 uint8_t g_buf[512];
 ssize_t g_len = 0, g_idx = 0;
 
@@ -41,15 +54,9 @@ void controlLoop(int fd) {
         else if (!strcmp(cmd, "esc_on")) fakeEscPower(a, true);
         else if (!strcmp(cmd, "runaway")) fakeEscRunaway(a, true);
         else if (!strcmp(cmd, "recover")) fakeEscRunaway(a, false);
-        else if (!strcmp(cmd, "servo_off")) fakeStsPower(a, false);
-        else if (!strcmp(cmd, "servo_on")) fakeStsPower(a, true);
-        else if (!strcmp(cmd, "block")) fakeStsBlock(a, b);
-        else if (!strcmp(cmd, "push")) fakeStsPush(a, b);
-        else if (!strcmp(cmd, "status")) fakeStsStatus(a, b);
-        else if (!strcmp(cmd, "single")) fakeStsSingleTurn(a, b);
-        else if (!strcmp(cmd, "echo")) fakeStsEcho(a);
-        else if (!strcmp(cmd, "drop")) fakeStsDropSync(a);
-        else if (!strcmp(cmd, "turns")) fakeStsTurns();
+        else if (!strcmp(cmd, "sw")) g_pin[SW3] = b ? LOW : HIGH; // 押すとGNDに落ちる
+        else if (!strcmp(cmd, "busoff")) fakeCanBusOff();
+        else if (!strcmp(cmd, "io")) printIo();
         else fprintf(stderr, "unknown: %s", line);
     }
 }
@@ -63,8 +70,12 @@ uint32_t micros() {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - g_t0).count();
 }
 void delayMicroseconds(uint32_t us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }
-void pinMode(uint8_t, uint8_t) {}
-void digitalWrite(uint8_t, uint8_t) {}
+void pinMode(uint8_t pin, uint8_t mode) { if (mode == INPUT_PULLUP) g_pin[pin] = HIGH; }
+void digitalWrite(uint8_t pin, uint8_t v) { g_pin[pin] = v; }
+int digitalRead(uint8_t pin) { return g_pin[pin]; }
+void ledcSetup(uint8_t ch, double freq, uint8_t bits) { g_ledc_freq[ch] = (int)freq; g_ledc_bits[ch] = bits; }
+void ledcAttachPin(uint8_t pin, uint8_t ch) { g_attached[pin] = ch; }
+void ledcWrite(uint8_t ch, uint32_t duty) { g_ledc[ch] = (int)duty; }
 
 int HostSerial::available() {
     if (g_idx < g_len) return (int)(g_len - g_idx);
@@ -91,19 +102,9 @@ void vTaskDelayUntil(TickType_t *last, TickType_t period) {
 void xTaskCreate(void (*fn)(void *), const char *, uint32_t, void *arg, int, void *) { std::thread(fn, arg).detach(); }
 
 int main(int argc, char **argv) {
+    for (auto &a : g_attached) a = -1;
     for (int i = 1; i + 1 < argc; i++) {
         if (!strcmp(argv[i], "--control-fd")) std::thread(controlLoop, atoi(argv[i + 1])).detach();
-    }
-    if (argc > 1 && !strcmp(argv[1], "--sts-only")) {
-        uint8_t b[256];
-        for (ssize_t n; (n = ::read(0, b, sizeof b)) > 0;) {
-            Serial1.write(b, n);
-            uint8_t out[256];
-            size_t k = 0;
-            while (Serial1.available()) out[k++] = Serial1.read();
-            if (k) Serial.write(out, k);
-        }
-        return 0;
     }
     setup();
     while (true) delay(1000);

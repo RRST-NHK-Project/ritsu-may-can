@@ -81,10 +81,7 @@ class Rig:
         time.sleep(0.2)
 
     def moving(self):
-        z, t = self.fb.servos[2].position, time.monotonic()
-        while time.monotonic() - t < 0.06:  # サーボの位置は20msごとに更新される
-            time.sleep(0.005)
-        return abs(self.fb.motors[1].velocity) > 0.5 or abs(self.fb.servos[2].position - z) > 3
+        return abs(self.fb.motors[1].velocity) > 0.5 or any(self.fb.dc_volt.values())
 
     def wait(self, what, cond, timeout):
         t0 = time.monotonic()
@@ -104,15 +101,15 @@ class Rig:
         print(f'  OK  {what}（{sec:.0f} 秒間）', flush=True)
 
     def holding(self, what):
-        if not all(s.active for s in self.fb.servos.values()):
+        if self.fb.servo_deg[1] is None:
             raise SystemExit(f'  NG  {what}: {self.fb}')
         print(f'  OK  {what}', flush=True)
 
     def hold_controls(self):
-        self.axes[1], self.axes[4] = 1.0, -1.0  # 左スティック上（r） + 右スティック下（Z）
+        self.axes[1], self.buttons[1] = 1.0, 1  # 左スティック上（r） + ○（腕を開く）
 
     def release_controls(self):
-        self.axes[1], self.axes[4] = 0.0, 0.0
+        self.axes[1], self.buttons[1] = 0.0, 0
 
     def begin_driving(self):
         self.release_controls()
@@ -121,9 +118,8 @@ class Rig:
         self.wait('始動できる状態になる', lambda: '始動できます' in self.status, 10.0)
         self.press(9, 1.3)
         self.hold_controls()
-        z = self.fb.servos[2].position
-        self.wait('スティックで腕と手先が動く',
-                  lambda: self.fb.motors[1].velocity > 3.5 and self.fb.servos[2].position < z - 200, 3.0)
+        self.wait('スティックで腕が伸び、○で手先の腕が開く',
+                  lambda: self.fb.motors[1].velocity > 3.5 and self.fb.dc_volt[1] == 2.0, 3.0)
 
 
 def main():
@@ -142,7 +138,7 @@ def main():
         r.wait('止まる', lambda: not r.moving(), 1.0)
         r.start('robot')
         r.stays_still('ノードを起動し直しても、入力だけでは動かない', 3.0)
-        r.holding('手先は落とさない')
+        r.holding('サーボは角度を保つ')
         r.begin_driving()
 
         print('ros2can を強制終了', flush=True)
@@ -152,7 +148,7 @@ def main():
         t = time.monotonic()
         r.wait('ros2can がつながり直す', lambda: r.fb_time > t and r.fb.link_alive, 15.0)
         r.stays_still('つながり直しても、入力だけでは動かない', 3.0)
-        r.holding('手先は落とさない')
+        r.holding('サーボは角度を保つ')
         r.begin_driving()
 
         print('操作ノードを Ctrl+C（SIGINT が2回届いても）', flush=True)
@@ -160,7 +156,7 @@ def main():
         time.sleep(0.02)
         r.kill('robot', signal.SIGINT)
         r.wait('止まる', lambda: not r.moving(), 1.0)
-        r.holding('手先は落とさない')
+        r.holding('サーボは角度を保つ')
         print('全部 OK')
     finally:
         for p in [*r.procs.values(), r.sim]:

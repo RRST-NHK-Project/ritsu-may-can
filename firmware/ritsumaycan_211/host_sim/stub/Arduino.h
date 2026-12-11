@@ -10,7 +10,7 @@
 #define HIGH 1
 #define LOW 0
 #define OUTPUT 1
-#define SERIAL_8N1 0
+#define INPUT_PULLUP 2
 
 uint32_t millis();
 uint32_t micros();
@@ -18,6 +18,10 @@ void delayMicroseconds(uint32_t us);
 void delay(uint32_t ms);
 void pinMode(uint8_t pin, uint8_t mode);
 void digitalWrite(uint8_t pin, uint8_t value);
+int digitalRead(uint8_t pin);
+void ledcSetup(uint8_t ch, double freq, uint8_t bits);
+void ledcAttachPin(uint8_t pin, uint8_t ch);
+void ledcWrite(uint8_t ch, uint32_t duty);
 
 struct HostSerial { // stdin / stdout をUSBシリアルの代わりにする
     void begin(unsigned long) {}
@@ -27,16 +31,6 @@ struct HostSerial { // stdin / stdout をUSBシリアルの代わりにする
     void println(const char *s) { fprintf(stderr, "%s\n", s); }
 };
 extern HostSerial Serial;
-
-struct HostSerial1 { // サーボの線。相手は fake_sts.cpp
-    void setRxBufferSize(size_t) {}
-    void begin(unsigned long, int, int, int) {}
-    void setRxFIFOFull(int) {}
-    int available();
-    int read();
-    size_t write(const uint8_t *buf, size_t len);
-};
-extern HostSerial1 Serial1;
 
 typedef uint32_t TickType_t;
 #define pdMS_TO_TICKS(ms) (ms)

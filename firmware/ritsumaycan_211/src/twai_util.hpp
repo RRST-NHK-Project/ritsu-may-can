@@ -23,7 +23,7 @@
 bool twaiInstall(uint32_t rx_queue_len);
 
 // Bus-Off・停止からの復帰と、ESP-IDF TWAIの送信停止(espressif/esp-idf#19068)対策。
-// 制御ループから毎回呼ぶ(中で100msごとに間引く)。
+// 制御ループから毎回呼ぶ(中で10msごとに間引く)。
 void twaiRecoverIfNeeded();
 
 // 1フレーム送る。送信キューに空きが無ければ最大 timeout_ms 待ち、それでも入らなければ
@@ -33,3 +33,6 @@ bool twaiSend(const twai_message_t &msg, uint32_t timeout_ms);
 // 起動からの送信失敗回数と、送信停止対策でドライバを入れ直した回数(調査用)。
 uint32_t twaiSendFailCount();
 uint32_t twaiReinstallCount();
+
+// PCへ送るCANの診断値5個(frame_data.hpp の 17〜21 の表と同じ並び)。
+void twaiDiagSlots(int16_t *out);

@@ -8,10 +8,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 
 from .pad import BUTTON_NAMES, STICK_NAMES
-from .slots import MAX_MOTORS, MAX_SERVOS, SERVO_STEPS
+from .slots import MAX_DCS, MAX_MOTORS, MAX_SERVOS
 
 RESERVED_BUTTONS = {'options', 'share', 'r1', 'ps'}
-RAD_PER_STEP = 2 * math.pi / SERVO_STEPS
+KINDS = {'damiao': MAX_MOTORS, 'servo': MAX_SERVOS, 'dc': MAX_DCS}
 
 
 class ConfigError(ValueError):
@@ -20,10 +20,14 @@ class ConfigError(ValueError):
 
 @dataclass
 class AxisConfig:
-    """DAMIAO 1台、またはサーボ1個。速さ・加速・範囲は、yaml では度か mm、ここから先は出力軸の rad で持つ。"""
+    """DAMIAO 1台・サーボ1個・DC モータ1個。
+
+    DAMIAO とサーボの速さ・加速・範囲は、yaml では度か mm、ここから先は出力軸の rad で持つ。
+    DC は位置が分からないので、max_vel は出す電圧の上限 [V]、max_acc は電圧の変わり方の上限 [V/s]。
+    """
     name: str
-    kind: str        # 'damiao' か 'servo'
-    number: int      # ファームの表（DAMIAO_MOTORS / STS_SERVOS）の何行目か
+    kind: str        # 'damiao'・'servo'・'dc'
+    number: int      # damiao と servo はファームの表（DAMIAO_MOTORS / PWM_SERVOS）の何行目か、dc はコネクタの番号
     label: str
     use: bool
     invert: bool
@@ -32,7 +36,13 @@ class AxisConfig:
     max_vel: float
     max_acc: float
     range: Optional[Tuple[float, float]]
-    center: Optional[float]  # 1回転のサーボの「0」の位置 [rad]。None なら SHARE で原点を決める
+    center: Optional[float]  # サーボの「0」にする角度 [rad、ファームの角度]。None なら SHARE で原点を決める
+    start: float = 0.0       # サーボの、初めて信号を出す位置 [rad、原点から]
+    pos_ratio: float = 1.0   # DAMIAO の位置の返事が出力軸の何倍で来るか（速さの返事と指令は出力軸のまま）
+
+    @property
+    def positioned(self) -> bool:
+        return self.kind != 'dc'
 
 
 @dataclass
@@ -134,7 +144,7 @@ def parse(data: Any) -> RobotConfig:
     root = _Reader(data, 'robot.yaml')
     device_id = root.integer('device_id', 1, 255)
     axes = {name: _parse_axis(name, raw) for name, raw in _Reader(root.take('axes'), 'axes').items()}
-    for kind in ('damiao', 'servo'):
+    for kind in KINDS:
         numbers = [a.number for a in axes.values() if a.kind == kind]
         if len(set(numbers)) != len(numbers):
             raise ConfigError(f'axes: {kind} の番号が重なっています')
@@ -173,19 +183,28 @@ def parse(data: Any) -> RobotConfig:
 
 def _parse_axis(name: str, raw: Any) -> AxisConfig:
     r = _Reader(raw, f'axes.{name}')
-    if r.has('damiao') == r.has('servo'):
-        raise ConfigError(f'{r.where}: damiao か servo のどちらか1つを書いてください')
-    kind = 'damiao' if r.has('damiao') else 'servo'
-    count = MAX_MOTORS if kind == 'damiao' else MAX_SERVOS
+    kinds = [k for k in KINDS if r.has(k)]
+    if len(kinds) != 1:
+        raise ConfigError(f'{r.where}: damiao・servo・dc のどれか1つを書いてください')
+    kind = kinds[0]
+    num = r.integer(kind, 1, KINDS[kind])
+    label, use, invert = str(r.take('label')), r.boolean('use'), r.boolean('invert')
+    if kind == 'dc':
+        fw_max = r.number('fw_max_volt', 0.1, 24.0)
+        axis = AxisConfig(name=name, kind=kind, number=num, label=label, use=use, invert=invert, unit='V',
+                          per_rad=1.0, max_vel=r.number('max_volt', 0.1, fw_max),
+                          max_acc=r.number('slew', 1.0, 100.0, 30.0), range=None, center=None)
+        r.done()
+        return axis
     unit = r.choice('unit', ('deg', 'mm'))
     per_rad = r.number('per_turn', 0.1, 1000.0) / (2 * math.pi)
-    center = None
+    center, pos_ratio = None, 1.0
     if kind == 'damiao':
         fw_max = r.number('fw_max_vel', 0.1, 60.0)
+        pos_ratio = r.number('pos_ratio', 1.0, 100.0, 1.0)
     else:
-        fw_max = r.number('fw_max_vel', 10, 3400) * RAD_PER_STEP
-        if not r.boolean('multi_turn', False):
-            center = r.integer('center', 0, SERVO_STEPS - 1) * RAD_PER_STEP
+        fw_max = math.radians(r.number('fw_max_vel', 1.0, 1000.0))
+        center = math.radians(r.number('center', 0.0, 360.0))
     rng = r.take('range')
     if rng is not None:
         if not isinstance(rng, list) or len(rng) != 2:
@@ -193,13 +212,16 @@ def _parse_axis(name: str, raw: Any) -> AxisConfig:
         rng = tuple(number(v, -10000.0, 10000.0, f'{r.where}.range') / per_rad for v in rng)
         if not rng[0] < rng[1]:
             raise ConfigError(f'{r.where}.range: 最小 < 最大 にしてください')
+    start = 0.0
+    if kind == 'servo':
+        lo, hi = rng or (-10000.0 / per_rad, 10000.0 / per_rad)
+        start = r.number('start', round(lo * per_rad, 1), round(hi * per_rad, 1), 0.0) / per_rad
     axis = AxisConfig(
-        name=name, kind=kind, number=r.integer(kind, 1, count), label=str(r.take('label')),
-        use=r.boolean('use'), invert=r.boolean('invert'), unit=unit, per_rad=per_rad,
+        name=name, kind=kind, number=num, label=label, use=use, invert=invert, unit=unit, per_rad=per_rad,
         # 上限はファームの値を機構の単位に直したもの
         max_vel=r.number('max_vel', 0.1, round(fw_max * per_rad, 1)) / per_rad,
         max_acc=r.number('max_acc', 0.1, round(100.0 * per_rad, 1)) / per_rad,
-        range=rng, center=center)
+        range=rng, center=center, start=start, pos_ratio=pos_ratio)
     r.done()
     return axis
 
@@ -242,6 +264,8 @@ def _parse_positions(raw: Any, where: str, axes: Dict[str, AxisConfig]) -> Dict[
     out = {}
     for name, v in _Reader(raw, where).items():
         a = axes[_axis_name(name, axes, where)]
+        if not a.positioned:
+            raise ConfigError(f'{where}.{name}: DC モータは位置が分からないので、姿勢には使えません（dc の動作を使う）')
         lo, hi = a.range or (-10000.0 / a.per_rad, 10000.0 / a.per_rad)
         out[name] = number(v, round(lo * a.per_rad, 1), round(hi * a.per_rad, 1), f'{where}.{name}') / a.per_rad
     if not out:
@@ -251,11 +275,22 @@ def _parse_positions(raw: Any, where: str, axes: Dict[str, AxisConfig]) -> Dict[
 
 def _parse_step(raw: Any, where: str, axes: Dict[str, AxisConfig]) -> Dict[str, Any]:
     r = _Reader(raw, where)
-    if r.has('move') == r.has('wait'):
-        raise ConfigError(f'{where}: move か wait のどちらか1つを書いてください')
+    kinds = [k for k in ('move', 'dc', 'wait') if r.has(k)]
+    if len(kinds) != 1:
+        raise ConfigError(f'{where}: move・dc・wait のどれか1つを書いてください')
     if r.has('move'):
         step = {'move': _parse_positions(r.take('move'), f'{where}.move', axes),
                 'speed': r.number('speed', 0.05, 1.0), 'timeout': r.number('timeout', 0.1, 30.0)}
+    elif r.has('dc'):
+        volts = {}
+        for name, v in _Reader(r.take('dc'), f'{where}.dc').items():
+            a = axes[_axis_name(name, axes, f'{where}.dc')]
+            if a.kind != 'dc':
+                raise ConfigError(f'{where}.dc.{name}: DC モータではありません')
+            volts[name] = number(v, -a.max_vel, a.max_vel, f'{where}.dc.{name}')
+        if not volts:
+            raise ConfigError(f'{where}.dc: 回す DC モータを書いてください')
+        step = {'dc': volts, 'sec': r.number('sec', 0.02, 5.0)}
     else:
         step = {'wait': r.number('wait', 0.0, 30.0)}
     r.done()

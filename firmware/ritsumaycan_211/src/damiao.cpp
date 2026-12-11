@@ -174,7 +174,7 @@ constexpr float maxVelRadps(int m) {
     return kMotors[m].max_vel_radps > 0.0f ? kMotors[m].max_vel_radps : DAMIAO_MAX_VEL_RADPS;
 }
 static_assert(kMotorCount >= 1 && kMotorCount * SLOTS_PER_MOTOR <= SLOT_SERVO,
-              "DAMIAO_MOTORSは1〜2行(スロット12以降は手先のサーボが使う)");
+              "DAMIAO_MOTORSは1〜2行(スロット12以降は手先が使う)");
 
 // 有効化シーケンス(Disable -> ClearError -> TIMEOUT書込 -> CMODE書込 -> Enable)の
 // 各ステップ。1ステップごとにINIT_STEP_MSだけ間を空ける。以前はdelay()で
@@ -600,6 +600,9 @@ void damiaoTask(void *pvParameters) {
     while (1) {
         twaiRecoverIfNeeded();
         receiveFeedback();
+        int16_t can[CAN_SLOTS];
+        twaiDiagSlots(can);
+        serialWriteTx(SLOT_CAN, can, CAN_SLOTS);
         sendCommands();
         requestFeedbackWhileDisabled();
         vTaskDelay(5); // 200Hz (ros2canのcubemars.cpp/robomas.cppと同じ周期)

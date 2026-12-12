@@ -394,10 +394,10 @@ def test_shipped_settings_move_in_mm_and_degrees():
     assert r.vel[2] == pytest.approx(45 / 120 * 2 * math.pi, abs=0.02) and r.vel[1] == 0.0
     r.run(4.0)
     assert 177 < r.at('theta') < 180.5
-    r.sticks = {'left_y': 1.0, 'right_x': 1.0}
+    r.sticks = {'left_y': 1.0, 'right_x': 1.0, 'right_y': 1.0}
     r.run(6.0)
     assert 295 < r.at('r') < 300.5 and 87 < r.at('hand') < 90.1
-    assert Z not in r.servo  # z は use: false なので信号を出さない
+    assert 87 < r.at('z') < 90.1  # 右スティック上下で手先の上下（z）も動く
     assert '左の腕: +0.0V' in r.c.status(r.now)
 
 

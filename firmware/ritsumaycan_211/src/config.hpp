@@ -83,7 +83,7 @@ SPDX-License-Identifier: MIT
 //            最小us 最大us 回る角度 範囲の最小 範囲の最大 速さ
 #define PWM_SERVOS {                                                                  \
     {500, 2500, 270.0f, 0.0f, 270.0f, 180.0f}, /* サーボ1: 手先の向き（25kg のサーボ） */ \
-    {500, 2500, 270.0f, 0.0f, 270.0f, 180.0f}, /* サーボ2: 手先の上下Z（作成中） */      \
+    {500, 2500, 270.0f, 0.0f, 270.0f, 180.0f}, /* サーボ2: 手先の上下Z */              \
 }
 #define SERVO_PWM_FREQ 50
 #define SERVO_PWM_RESOLUTION 14

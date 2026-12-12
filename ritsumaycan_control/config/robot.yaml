@@ -60,18 +60,18 @@ axes:
     start: 0            # 電源を入れて初めて始動した時に向ける位置。サーボはここへ一気に動く
     range: [-90, 90]
   z:
-    servo: 2            # 手先の基板の MULTI2 コネクタ。作成中
+    servo: 2            # 手先の基板の MULTI2 コネクタ。PWM サーボ（線は青・赤・黒）
     label: 手先の上下Z
-    use: false          # 付いたら true にして、向き・center・range を合わせる
-    invert: false
+    use: true           # 2026-12-12 に有効にした。実機ではまだ動かしていないので、向き・center・range を合わせる
+    invert: false       # スティック上で、手先が上がる向きにしたい【仮】
     unit: deg           # 【仮】機構が決まったら mm と per_turn に直す
     per_turn: 360
     max_vel: 60
     max_acc: 180
     fw_max_vel: 180
-    center: 135
+    center: 135         # 【仮】
     start: 0
-    range: [-90, 90]
+    range: [-90, 90]    # 機構に当たらない範囲まで狭める【仮】
   right_arm:
     dc: 1               # 手先の基板の ENC1 コネクタの MD。タミヤ 6速ギヤボックスHE 196.7:1、30歯→16歯で腕を開閉（腕まで約105:1）
     label: 右の腕

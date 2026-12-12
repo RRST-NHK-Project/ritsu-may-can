@@ -259,8 +259,10 @@ class Controller:
         self._held: set = set()
         self._pressed: set = set()      # 前の tick から後に押されたボタン
         self._long: Dict[str, float] = {}  # 停止中に押し始めた時刻
-        self._rx_time = -math.inf
-        self._fb: Optional[slots.Feedback] = None
+        # 基板ごとの返事。DAMIAO は device_id の基板、DC・サーボは hand_device_id の基板（同じ番号なら1枚）
+        self._boards = sorted({cfg.board_of(a.cfg) for a in self.axes.values()}) or [cfg.device_id]
+        self._rx_times: Dict[int, float] = {d: -math.inf for d in self._boards}
+        self._fbs: Dict[int, slots.Feedback] = {}
         self._started_at = 0.0
         self._all_ready = False
 
@@ -296,24 +298,48 @@ class Controller:
                 del self._long[b]
         self._held, self._pad, self._pad_time = held, pad, now
 
-    def on_feedback(self, data: Seq[int], now: float) -> None:
+    @property
+    def boards(self) -> List[int]:
+        """返事を待つ基板の番号。使う軸がつながっている基板だけ。"""
+        return list(self._boards)
+
+    def _role(self, dev: int) -> str:
+        return 'DAMIAO' if dev == self.cfg.device_id else '手先'
+
+    def board_name(self, dev: int) -> str:
+        """文の主語にする基板の名前（後ろに「の返事」などを直接つなげる）。"""
+        if len(self._boards) == 1:
+            return 'ESP32 '
+        return f'ESP32（{self._role(dev)}の基板 {dev}）'
+
+    def _stale(self, now: float) -> List[int]:
+        return [d for d in self._boards if now - self._rx_times[d] > RX_TIMEOUT_SEC]
+
+    def on_feedback(self, data: Seq[int], now: float, device_id: Optional[int] = None) -> None:
+        dev = self.cfg.device_id if device_id is None else device_id
+        if dev not in self._rx_times:
+            return  # 使う軸がつながっていない基板
         fb = slots.decode_feedback(data)
-        if now - self._rx_time > RX_TIMEOUT_SEC:
-            self._lose_zero(list(self.axes.values()), 'ESP32 の返事が途切れた')
-        old = self._fb.can if self._fb else None
+        if now - self._rx_times[dev] > RX_TIMEOUT_SEC:
+            mine = [a for a in self.axes.values() if self.cfg.board_of(a.cfg) == dev]
+            self._lose_zero(mine, f'{self.board_name(dev)}の返事が途切れた')
+        prev = self._fbs.get(dev)
+        old = prev.can if prev and dev == self.cfg.device_id else None  # CAN を使うのは DAMIAO の基板だけ
         if old and fb.can:
             if fb.can.bus_offs != old.bus_offs:
                 self._event('warn', f'CAN が Bus-Off になったので戻しました（ESP32 の起動から{fb.can.bus_offs}回目）。'
                                     'CAN の線・終端・電源を点検')
             if fb.can.reinstalls != old.reinstalls:
                 self._event('warn', f'CAN の送信が止まったので入れ直しました（ESP32 の起動から{fb.can.reinstalls}回目）')
-        self._rx_time, self._fb = now, fb
-        for a in self._damiaos.values():
-            a.on_feedback(fb.motors[a.cfg.number], now)
-        for a in self._servos.values():
-            a.on_feedback(fb.servo_deg[a.cfg.number], fb.moving)
-        for a in self._dcs.values():
-            a.on_feedback(fb.dc_volt[a.cfg.number], fb.moving)
+        self._rx_times[dev], self._fbs[dev] = now, fb
+        if dev == self.cfg.device_id:
+            for a in self._damiaos.values():
+                a.on_feedback(fb.motors[a.cfg.number], now)
+        if dev == self.cfg.hand_device_id:
+            for a in self._servos.values():
+                a.on_feedback(fb.servo_deg[a.cfg.number], fb.moving)
+            for a in self._dcs.values():
+                a.on_feedback(fb.dc_volt[a.cfg.number], fb.moving)
         # ESC の電源が切れると ESC の中の位置が 0 に戻るので、返事が途絶えた DAMIAO の原点は捨てる
         self._lose_zero([a for a in self.axes.values() if not a.alive(now)], '返事が途切れた')
 
@@ -323,7 +349,7 @@ class Controller:
         dt = 0.0 if self._last_tick is None else min(0.1, max(0.0, now - self._last_tick))
         self._last_tick = now
         pressed, self._pressed = self._pressed, set()
-        if self._fb is None:
+        if not self._fbs:
             return slots.encode_command(0)  # 生存カウンタ0 = 「何も変えない」。返事が来るまで待つ
 
         if self.running:
@@ -347,10 +373,30 @@ class Controller:
     def shutdown_command(self) -> List[int]:
         """終了する時に送る「止まれ」。サーボはその角度を保つ。"""
         self.running = False
-        if self._fb is None:
+        if not self._fbs:
             return slots.encode_command(0)
         self._heartbeat = slots.next_heartbeat(self._heartbeat)
         return self._encode()
+
+    def commands(self, cmd: List[int]) -> Dict[int, List[int]]:
+        """tick・shutdown_command の指令を、基板ごとに分ける。
+
+        返事がまだ一度も来ていない基板には「何も変えない」（生存カウンタ0）を送る（サーボの角度を返事から
+        引き継ぐ前に、信号を止めさせないため）。基板が2枚なら、それぞれにつながっていない物の値は消す
+        （古い配線が残っていても、DAMIAO の基板から DC やサーボを動かさない）。"""
+        out = {}
+        for d in self._boards:
+            if d not in self._fbs:
+                out[d] = slots.encode_command(0)
+                continue
+            c = list(cmd)
+            if d != self.cfg.device_id:
+                c[:slots.MAX_MOTORS * slots.SLOTS_PER_MOTOR] = [0] * (slots.MAX_MOTORS * slots.SLOTS_PER_MOTOR)
+            if d != self.cfg.hand_device_id:
+                c[slots.SLOT_SERVO:slots.SLOT_DC + slots.MAX_DCS] = [0] * (slots.SLOT_DC + slots.MAX_DCS - slots.SLOT_SERVO)
+                c[slots.SLOT_FLAGS] &= 1  # サーボに信号を出す印を消す（bit0 の「動かしてよい」は残す）
+            out[d] = c
+        return out
 
     def _handle_long_press(self, now: float) -> None:
         for button, action in (('options', self._try_start), ('share', self._set_zero)):
@@ -368,11 +414,15 @@ class Controller:
             out.append('コントローラの入力が来ていない')
         elif not self._pad.sticks_neutral():
             out.append('スティックが倒れている')
-        if now - self._rx_time > RX_TIMEOUT_SEC:
-            out.append('ESP32 の返事が来ていない（USB と ros2can を確認）')
+        stale = self._stale(now)
+        for d in stale:
+            out.append(f'{self.board_name(d)}の返事が来ていない（USB と ros2can を確認）')
+        if stale:
             return out
-        if not self._fb.link_alive or self._fb.latched:
-            out.append('ESP32 に指令が届いていない（ros2can のトピック通過と、ノードの二重起動を確認）')
+        for d in self._boards:
+            fb = self._fbs[d]
+            if not fb.link_alive or fb.latched:
+                out.append(f'{self.board_name(d)}に指令が届いていない（ros2can のトピック通過と、ノードの二重起動を確認）')
         for a in self.axes.values():
             why = a.blocker(now)
             if why:
@@ -410,8 +460,8 @@ class Controller:
         self._event(level, f'停止しました: {reason}')
 
     def _set_zero(self, now: float) -> None:
-        dead = [a.cfg.label for a in self.axes.values() if not a.alive(now)]
-        if dead or now - self._rx_time > RX_TIMEOUT_SEC:
+        dead = [self.board_name(d).strip() for d in self._stale(now)] + [a.cfg.label for a in self.axes.values() if not a.alive(now)]
+        if dead:
             self._event('warn', '原点セットできません: 返事が来ていない ' + '、'.join(dead))
             return
         for a in self.axes.values():
@@ -429,10 +479,13 @@ class Controller:
         """運転を続けられない理由。無ければ None。"""
         if now - self._pad_time > JOY_TIMEOUT_SEC:
             return 'コントローラの入力が途絶えた'
-        if now - self._rx_time > RX_TIMEOUT_SEC:
-            return 'ESP32 の返事が途絶えた'
-        if not self._fb.link_alive or self._fb.latched:
-            return 'ESP32 が指令の途絶で止めた'
+        stale = self._stale(now)
+        if stale:
+            return f'{self.board_name(stale[0])}の返事が途絶えた'
+        for d in self._boards:
+            fb = self._fbs[d]
+            if not fb.link_alive or fb.latched:
+                return f'{self.board_name(d)}が指令の途絶で止めた'
         for a in self.axes.values():
             why = a.trouble(now)
             if why:
@@ -580,8 +633,13 @@ class Controller:
                 continue
             extra = f'（ファームの角度 {math.degrees(a.out):.1f}度）' if isinstance(a, ServoAxis) and a.out is not None else ''
             parts.append(f'{a.cfg.label}: {a.state_text()} {where}{extra}')
-        if self._fb:
-            parts.append(f'SW3: {"入" if self._fb.sw3 else "切"}')
-            if self._fb.can:
-                parts.append('CAN: ' + self._fb.can.text())
+        hand, base = self._fbs.get(self.cfg.hand_device_id), self._fbs.get(self.cfg.device_id)
+        if hand:
+            parts.append(f'SW3: {"入" if hand.sw3 else "切"}')
+        if base and base.can:
+            parts.append('CAN: ' + base.can.text())
+        if len(self._boards) > 1:
+            parts.append('基板: ' + '、'.join(
+                f'{self._role(d)}（{d}）' + ('返事あり' if now - self._rx_times[d] <= RX_TIMEOUT_SEC else '返事なし')
+                for d in self._boards))
         return '\n  '.join(parts)

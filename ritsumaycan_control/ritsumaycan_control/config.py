@@ -75,10 +75,19 @@ class Sequence:
 
 @dataclass
 class RobotConfig:
-    device_id: int
+    device_id: int          # DAMIAO をつなぐ基板の番号（ファームの env:base）
     axes: Dict[str, AxisConfig]
     modes: Dict[str, Mode]
     sequences: Dict[str, Sequence] = field(default_factory=dict)
+    hand_device_id: Optional[int] = None  # DC・サーボをつなぐ基板の番号（env:hand）。None なら device_id と同じ基板
+
+    def __post_init__(self):
+        if self.hand_device_id is None:
+            self.hand_device_id = self.device_id
+
+    def board_of(self, axis: AxisConfig) -> int:
+        """その軸をつなぐ基板の番号。DAMIAO は CAN の基板、DC・サーボは手先の基板。"""
+        return self.device_id if axis.kind == 'damiao' else self.hand_device_id
 
 
 class _Reader:
@@ -143,6 +152,7 @@ def load(path: str) -> RobotConfig:
 def parse(data: Any) -> RobotConfig:
     root = _Reader(data, 'robot.yaml')
     device_id = root.integer('device_id', 1, 255)
+    hand_device_id = root.integer('hand_device_id', 1, 255) if root.has('hand_device_id') else device_id
     axes = {name: _parse_axis(name, raw) for name, raw in _Reader(root.take('axes'), 'axes').items()}
     for kind in KINDS:
         numbers = [a.number for a in axes.values() if a.kind == kind]
@@ -178,7 +188,7 @@ def parse(data: Any) -> RobotConfig:
                            r.boolean('require_zero'), c, list(seqs))
         r.done()
     root.done()
-    return RobotConfig(device_id, axes, modes, sequences)
+    return RobotConfig(device_id, axes, modes, sequences, hand_device_id)
 
 
 def _parse_axis(name: str, raw: Any) -> AxisConfig:

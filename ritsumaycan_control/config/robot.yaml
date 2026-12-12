@@ -2,7 +2,10 @@
 # 【仮】は実機で確かめる前に置いた値。
 # --symlink-install でビルドしてあれば、書き換えて起動し直すだけで効く。
 
-device_id: 211          # firmware/ritsumaycan_211/src/config.hpp の DEVICE_ID
+# 基板は2枚（2026-12-12 に分けた）。番号は firmware/ritsumaycan_211/src/config.hpp の BASE_DEVICE_ID・HAND_DEVICE_ID
+device_id: 211          # DAMIAO（CAN）をつなぐ基板。ファームは env:base
+hand_device_id: 212     # 手先の DC（ENC1・ENC2）とサーボ（MULTI1・MULTI2）をつなぐ基板。ファームは env:hand
+                        # 省くと device_id と同じ基板（1枚で全部つなぐ）
 
 # ---------------- 軸 ----------------
 # モータの組み合わせと per_turn は、CAD（2026-12-03 書き出し）の歯数から決めた。
@@ -44,7 +47,7 @@ axes:
     fw_max_vel: 13.0
     range: [-300, 300]  # 原点は腕の中央が回転の中心にある姿勢。CAD 上は、縮める側が約340、伸ばす側が約500 で当たる
   hand:
-    servo: 1            # SERVO1 コネクタ。25kg の PWM サーボ
+    servo: 1            # 手先の基板の MULTI1 コネクタ。25kg の PWM サーボ
     label: 手先の向き     # 【仮】何を回すサーボか確かめて直す
     use: true
     invert: false
@@ -57,7 +60,7 @@ axes:
     start: 0            # 電源を入れて初めて始動した時に向ける位置。サーボはここへ一気に動く
     range: [-90, 90]
   z:
-    servo: 2            # SERVO2 コネクタ。作成中
+    servo: 2            # 手先の基板の MULTI2 コネクタ。作成中
     label: 手先の上下Z
     use: false          # 付いたら true にして、向き・center・range を合わせる
     invert: false
@@ -70,14 +73,14 @@ axes:
     start: 0
     range: [-90, 90]
   right_arm:
-    dc: 1               # ENC1 コネクタの MD。タミヤ 6速ギヤボックスHE 196.7:1、30歯→16歯で腕を開閉（腕まで約105:1）
+    dc: 1               # 手先の基板の ENC1 コネクタの MD。タミヤ 6速ギヤボックスHE 196.7:1、30歯→16歯で腕を開閉（腕まで約105:1）
     label: 右の腕
     use: true
     invert: false       # + で腕が開く向きにしたい【仮】
     max_volt: 2.0       # [V] 押している間にかける電圧。260モーターの定格は3V【仮】
     fw_max_volt: 4.5    # config.hpp の DC_MAX_MV と同じ値 [V]
   left_arm:
-    dc: 2               # ENC2 コネクタの MD
+    dc: 2               # 手先の基板の ENC2 コネクタの MD
     label: 左の腕
     use: true
     invert: true        # 右と対称に動くように【仮】

@@ -4,7 +4,8 @@
   ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=ude        手先の腕を1本ずつ調整
   ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken     来場者の体験
   ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=jitsuen    部員の実演
-  ... sim:=<host_sim/ritsumaycan_sim の場所>                             実機なしで試す
+  ... sim:=<host_sim/ritsumaycan_sim の場所>                             実機なしで試す（手先の基板は同じ場所の
+                                                                        ritsumaycan_sim_hand を使う）
 """
 import os
 
@@ -29,17 +30,25 @@ def _setup(context):
     robot = Node(package='ritsumaycan_control', executable='robot_node', name='ritsumaycan',
                  output='screen', parameters=params)
     if sim:
-        board = Node(package='ritsumaycan_control', executable='fake_board', output='screen',
-                     parameters=[{'sim_path': sim}])
+        # 基板が2枚の設定なら、手先の基板の代わりも起動する
+        from ament_index_python.packages import get_package_share_directory
+        from ritsumaycan_control import config
+        cfg = config.load(config_file or os.path.join(
+            get_package_share_directory('ritsumaycan_control'), 'config', 'robot.yaml'))
+        boards = [(cfg.device_id, sim)]
+        if cfg.hand_device_id != cfg.device_id:
+            boards.append((cfg.hand_device_id, sim + '_hand'))
+        board = [Node(package='ritsumaycan_control', executable='fake_board', name=f'fake_board_{d}', output='screen',
+                      parameters=[{'sim_path': path, 'device_id': d}]) for d, path in boards]
     else:
         try:
             ros2can = os.path.join(get_package_prefix('ros2can'), 'lib', 'ros2can', 'ros2can')
         except PackageNotFoundError:
             raise RuntimeError('ros2can が見つかりません。同じワークスペースに入れてビルドしてください（README 参照）')
         # 画面を描き続けるので表示は捨てる。exec にして、Ctrl+C が ros2can に直接届くようにする
-        board = ExecuteProcess(cmd=[f'exec "{ros2can}" --nogui > /dev/null'], shell=True, name='ros2can')
+        board = [ExecuteProcess(cmd=[f'exec "{ros2can}" --nogui > /dev/null'], shell=True, name='ros2can')]
     return [
-        board,
+        *board,
         # autorepeat_rate: 入力に変化が無くても /joy を送り直す。操作ノードはこれで生存を確かめている
         Node(package='joy', executable='joy_node', name='joy_node', output='screen',
              parameters=[{'autorepeat_rate': 20.0, 'deadzone': 0.05}]),

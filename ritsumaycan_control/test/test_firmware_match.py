@@ -20,7 +20,8 @@ def _define(name):
 
 def test_device_id_and_motors():
     y = shipped()
-    assert y['device_id'] == _define('DEVICE_ID')
+    assert y['device_id'] == _define('BASE_DEVICE_ID')      # env:base
+    assert y['hand_device_id'] == _define('HAND_DEVICE_ID')  # env:hand
     fw = [float(v) for v in re.findall(r'\{0x\w+, 0x\w+, ([\d.]+)f\}', _table('DAMIAO_MOTORS'))]
     assert {a['damiao']: a['fw_max_vel'] for a in y['axes'].values() if 'damiao' in a} == dict(enumerate(fw, 1))
 

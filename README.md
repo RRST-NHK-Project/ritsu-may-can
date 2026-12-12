@@ -4,7 +4,7 @@
 
 立命館大学ロボット技術研究会（RRST）NHKプロジェクトの、キャチロボバトルコンテスト2026 出場機「Ritsu may CAN」の制御リポジトリです。PS4 コントローラで機体を操縦する ROS 2 パッケージと、マイコンのファームウェアを管理しています。2026年12月13日の BKC 学園祭で、来場者の操縦体験に使います。
 
-> **現在の状態（2026-12-11）**: PC 上の模擬環境で動作を確認した段階で、実機では未確認です。手先は 12月11日の構成（DC モータで開閉する2本の腕と、PWM サーボ1個）に合わせました。手先の上下（Z）は作成中です。確定していない値には、設定ファイルの中で【仮】と付けています。
+> **現在の状態（2026-12-12）**: 根本の回転θと腕の伸縮 r は、実機で PS4 から動かしました。12月12日に基板を2枚（DAMIAO 用と手先用）に分け、2枚とも PC とつながることまで確かめました。手先の腕の DC モータとサーボは、電源をつないで動かすのがまだです。手先の上下（Z）は作成中です。確定していない値には、設定ファイルの中で【仮】と付けています。
 
 主な機能:
 
@@ -23,7 +23,7 @@
 | OS | Ubuntu 24.04 LTS |
 | ROS | ROS 2 Jazzy |
 | 通信 | [ros2can](https://github.com/RRST-NHK-Project/ros2can)（2026-11-07 以降の main） |
-| マイコン | 創機立動基板（XIAO ESP32-S3）1枚 |
+| マイコン | 創機立動基板（XIAO ESP32-S3）2枚（DAMIAO 用と手先用） |
 | ファームの書き込み | PlatformIO |
 | コントローラ | DualShock 4（Bluetooth） |
 
@@ -61,14 +61,21 @@ source install/setup.bash
 
 ### 3.3 ファームウェアの書き込み
 
-`ros2can` を止めてから書き込みます。
+基板は2枚で、同じソースを役目を変えて書き込みます。`ros2can` を止めてから書き込んでください。
+
+| 基板 | ID | 書き込むファーム | つなぐ物 |
+|:---|:---|:---|:---|
+| DAMIAO 用 | 211 | `env:base` | CAN（DAMIAO 2台）。TERM のジャンパーを付ける |
+| 手先用 | 212 | `env:hand` | ENC1・ENC2（MD）、MULTI1・MULTI2（サーボ）、XT30（サーボの電源）。CAN は使わない |
 
 ```bash
 cd ~/ros2_ws/src/ritsu-may-can/firmware/ritsumaycan_211
-pio run -t upload
+ls -l /dev/serial/by-id/      # 基板ごとの番号（Espressif_..._XX:XX:...）が分かる
+pio run -e base -t upload --upload-port /dev/serial/by-id/<DAMIAO 用の基板>
+pio run -e hand -t upload --upload-port /dev/serial/by-id/<手先用の基板>
 ```
 
-`pio` が見つからない時は、`~/.platformio/penv/bin/pio` を使ってください。
+`/dev/ttyACM0`・`1` の番号は差した順で変わるので、`/dev/serial/by-id/` の名前で選んでください。どちらの基板か分からない時は、片方の USB を抜いて、消えた方を見ます。`pio` が見つからない時は、`~/.platformio/penv/bin/pio` を使ってください。
 
 ---
 
@@ -175,13 +182,27 @@ ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken sim:=$(pwd)/f
 ```
  [PS4 コントローラ]
         │ USB
- [PC]  joy_node ──/joy──► robot_node ──serial_tx_211──► ros2can
-                                     ◄──serial_rx_211──    │ USB
-                                                           ▼
- [創機立動基板（ESP32-S3）]  ├─ CAN  ──► DM3519（根本の回転）、DM2325（腕の伸縮）
-                             ├─ SERVO1・2 ──► 手先の向きのサーボ（25kg）、手先の上下のサーボ（作成中）
-                             └─ ENC1・2 ──► モータドライバ ──► 手先の腕の DC モータ ×2
+ [PC]  joy_node ──/joy──► robot_node ──serial_tx_211・212──► ros2can
+                                     ◄──serial_rx_211・212──    │ USB 2本
+                                                     ┌──────────┴──────────┐
+                                                     ▼                     ▼
+ [創機立動基板 DAMIAO 用（ID 211）]            [創機立動基板 手先用（ID 212）]
+   └─ CAN ──► DM3519（根本の回転）、           ├─ MULTI1・2 ──► 手先の向きのサーボ（25kg）、手先の上下のサーボ（作成中）
+              DM2325（腕の伸縮）               ├─ ENC1・2 ──► モータドライバ（MDD20A）──► 手先の腕の DC モータ ×2
+                                               └─ XT30 ◄── サーボの電源
 ```
+
+基板は2枚とも同じ作りです（GitHub の [kicad-ws](https://github.com/RRST-NHK-Project/kicad-ws) の `XIAO/XIAO ESP32-S3-SMD`）。USB 端子を上にした時のコネクタの位置とピンの並びは次のとおりです。
+
+| 印字 | 場所 | ピン（1→4） | 使い道 |
+|:---|:---|:---|:---|
+| ENC1 | 左上 | 5V・GND・A（GPIO3）・B（GPIO4） | MD のモータ1側。A=PWM、B=DIR。1番の 5V はつながない |
+| ENC2 | 左の中 | 5V・GND・A（GPIO5）・B（GPIO6） | MD のモータ2側 |
+| CAN（2つ） | 右上・右の中 | 5V・GND・CANH・CANL | DAMIAO。2つは同じ線 |
+| MULTI1 | 左下 | E（＋）・S（GPIO7）・G（−） | サーボ1。並びは「＋・信号・−」ではない |
+| MULTI2 | 右下 | E（＋）・S（GPIO8）・G（−） | サーボ2 |
+| MULTI3 | 下の中 | E（＋）・S（GPIO9）・G（−） | スイッチ（SW3） |
+| XT30（EXT） | 中央の下寄り | GND・EXT | MULTI1〜3 の E に配る。USB の 5V とはつながっていない |
 
 ### 6.2 軸
 
@@ -194,7 +215,7 @@ ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken sim:=$(pwd)/f
 | DC1 | `right_arm` | 右の腕の開閉 | タミヤ 6速ギヤボックスHE（260モーター） | ギヤボックス 196.7:1、30歯→16歯で、腕まで約105:1 |
 | DC2 | `left_arm` | 左の腕の開閉 | タミヤ 6速ギヤボックスHE（260モーター） | 同上 |
 
-番号は `config.hpp` の `DAMIAO_MOTORS` と `PWM_SERVOS` の行の順番と、MD をつなぐコネクタ（DC1 = ENC1、DC2 = ENC2）です。腕の回転と伸縮の歯数は 2026年12月3日の CAD から、手先の歯数は 12月11日の写真から読み取りました。
+番号は `config.hpp` の `DAMIAO_MOTORS` と `PWM_SERVOS` の行の順番と、MD をつなぐコネクタ（DC1 = ENC1、DC2 = ENC2）です。モータは DAMIAO 用の基板、サーボと DC は手先用の基板につなぎます（サーボ1 = MULTI1、サーボ2 = MULTI2）。腕の回転と伸縮の歯数は 2026年12月3日の CAD から、手先の歯数は 12月11日の写真から読み取りました。
 
 ### 6.3 ディレクトリ
 
@@ -203,9 +224,9 @@ ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken sim:=$(pwd)/f
 | `ritsumaycan_control/` | PC 側の ROS 2 パッケージ（Python） |
 | `ritsumaycan_control/config/robot.yaml` | 向き・速さ・範囲・ボタン・半自動の設定。**普段変えるのはこのファイルだけ** |
 | `ritsumaycan_control/ritsumaycan_control/controller.py` | 始動・停止・手動・半自動の処理（ROS に依存しない） |
-| `firmware/ritsumaycan_211/` | ESP32-S3 のファームウェア（PlatformIO、`DEVICE_ID` 211） |
+| `firmware/ritsumaycan_211/` | ESP32-S3 のファームウェア（PlatformIO。`env:base` が ID 211、`env:hand` が ID 212） |
 | `firmware/ritsumaycan_211/src/config.hpp` | DAMIAO の ID、速さの上限、DC の電圧の上限、サーボのパルス幅と範囲 |
-| `firmware/ritsumaycan_211/host_sim/` | ファームウェアを PC で動かす模擬環境 |
+| `firmware/ritsumaycan_211/host_sim/` | ファームウェアを PC で動かす模擬環境（`ritsumaycan_sim` が ID 211、`ritsumaycan_sim_hand` が ID 212） |
 | `docs/bringup.md` | 実機の立ち上げ手順（確認の順番と合格の条件） |
 
 ---

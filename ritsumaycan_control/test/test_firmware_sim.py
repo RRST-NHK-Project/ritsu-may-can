@@ -39,7 +39,8 @@ def sim_path():
 class Board:
     """20ms ごとに指令を送り続ける。alive=False にすると、ros2can のように同じ指令を送り直すだけになる。"""
 
-    def __init__(self, path, setup=''):
+    def __init__(self, path, setup='', device_id=211):
+        self.device_id = device_id
         r, w = os.pipe()
         self.p = subprocess.Popen([path, '--control-fd', str(r)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, bufsize=0, pass_fds=[r])
@@ -64,7 +65,7 @@ class Board:
                 self.hb = slots.next_heartbeat(self.hb)
                 self._frame = slots.encode_command(self.hb, self.vel, self.servo, self.dc, self.move)
             try:
-                self.p.stdin.write(slots.encode_frame(211, self._frame))
+                self.p.stdin.write(slots.encode_frame(self.device_id, self._frame))
             except (BrokenPipeError, ValueError):
                 return
             time.sleep(0.02)
@@ -105,6 +106,14 @@ class Board:
 @pytest.fixture
 def board(sim_path):
     b = Board(sim_path)
+    yield b
+    b.close()
+
+
+@pytest.fixture
+def hand(sim_path):
+    """手先の基板（env:hand）。DAMIAO は動かさず、CAN も使わない。"""
+    b = Board(sim_path + '_hand', device_id=212)
     yield b
     b.close()
 
@@ -258,3 +267,26 @@ def test_ros2can_restart_does_not_unlock(board, zeros_sec):
     board.zeros, board.alive = False, True
     time.sleep(0.3)
     _assert_stopped(board)
+
+
+# ---------------- 手先の基板（env:hand、ID 212） ----------------
+
+def test_hand_board_answers_as_212_and_drives_dc_and_servo(hand):
+    assert hand.ids == {212}
+    hand.move, hand.dc, hand.servo = True, {1: 2.0}, {1: 100.0}
+    hand.until(lambda f: f.dc_volt[1] == 2.0 and f.servo_deg[1] == 100.0, 1.0)
+    md1, _, servo1, _ = hand.io()
+    assert md1 == round(2000 * MD_PWM_MAX / MD_SUPPLY_MV) and servo1 == pytest.approx(500 + 2000 * 100 / 270, abs=2)
+
+
+def test_hand_board_does_not_run_damiao_or_can(hand):
+    hand.vel = {1: 3.0, 2: -2.0}
+    time.sleep(0.5)
+    f = hand.fb
+    assert all(m.state == 0 and m.counter == 0 and m.velocity == 0.0 for m in f.motors.values())
+    assert (f.can.state, f.can.tx_errors, f.can.bus_errors, f.can.reinstalls) == (0, 0, 0, 0)  # ドライバを入れていない
+
+
+def test_hand_board_ignores_frames_for_the_damiao_board(hand):
+    hand.device_id = 211  # 番号違いの指令だけ送る。手先の基板には届いていないのと同じ
+    hand.until(lambda f: not f.link_alive, 1.0)

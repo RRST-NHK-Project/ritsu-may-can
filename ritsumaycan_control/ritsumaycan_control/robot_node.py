@@ -2,6 +2,7 @@
 
   購読  joy (sensor_msgs/Joy)、serial_rx_<ID> (std_msgs/Int16MultiArray、ros2can が出す)
   配信  serial_tx_<ID> (std_msgs/Int16MultiArray)、ritsumaycan/status (std_msgs/String、2Hz)
+  <ID> は基板ごと（DAMIAO の基板 = robot.yaml の device_id、手先の基板 = hand_device_id）。
 
 指令を出すノードは1つだけにする（2つ起動すると、互いの指令を上書きし合う）。
 """
@@ -34,23 +35,30 @@ class RobotNode(Node):
         cfg = config.load(path)
         self.controller = Controller(cfg, mode)
 
-        self._tx = self.create_publisher(Int16MultiArray, f'serial_tx_{cfg.device_id}', 1)
+        ids = self.controller.boards
+        self._tx = {d: self.create_publisher(Int16MultiArray, f'serial_tx_{d}', 1) for d in ids}
         self._status = self.create_publisher(String, 'ritsumaycan/status', 1)
-        self.create_subscription(Int16MultiArray, f'serial_rx_{cfg.device_id}', self._on_rx, 10)
+        for d in ids:
+            self.create_subscription(Int16MultiArray, f'serial_rx_{d}', lambda msg, d=d: self._on_rx(msg, d), 10)
         self.create_subscription(Joy, 'joy', self._on_joy, 10)
         self.create_timer(1.0 / RATE_HZ, self._on_timer)
         self.create_timer(0.5, self._on_status)
-        self.get_logger().info(f'設定 {path} / mode={mode} / ESP32 の番号 {cfg.device_id}')
+        names = '、'.join(f'{d}（{"DAMIAO" if d == cfg.device_id else "手先"}）' if len(ids) > 1 else str(d) for d in ids)
+        self.get_logger().info(f'設定 {path} / mode={mode} / ESP32 の番号 {names}')
 
     def _on_joy(self, msg: Joy) -> None:
         self.controller.on_joy(msg.axes, msg.buttons, time.monotonic())
 
-    def _on_rx(self, msg: Int16MultiArray) -> None:
+    def _on_rx(self, msg: Int16MultiArray, device_id: int) -> None:
         if len(msg.data) == slots.SLOT_COUNT:
-            self.controller.on_feedback(msg.data, time.monotonic())
+            self.controller.on_feedback(msg.data, time.monotonic(), device_id)
+
+    def _publish(self, cmd) -> None:
+        for d, data in self.controller.commands(cmd).items():
+            self._tx[d].publish(Int16MultiArray(data=data))
 
     def _on_timer(self) -> None:
-        self._tx.publish(Int16MultiArray(data=self.controller.tick(time.monotonic())))
+        self._publish(self.controller.tick(time.monotonic()))
         log = self.get_logger()
         for level, text in self.controller.events:
             # 同じ行から違う重さで出すと rclpy が例外を出すので、分けて書く
@@ -67,7 +75,7 @@ class RobotNode(Node):
 
     def send_stop(self) -> None:
         for _ in range(5):
-            self._tx.publish(Int16MultiArray(data=self.controller.shutdown_command()))
+            self._publish(self.controller.shutdown_command())
             time.sleep(0.02)
 
 

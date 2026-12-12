@@ -28,8 +28,10 @@ class Rig:
         self.volt = {1: 0.0, 2: 0.0}
         self.count = 0
         self.joy_on = self.rx_on = True
+        self.boards_on = list(self.c.boards)   # 返事を送る基板
         self.dead_motor = None
         self.out = [0] * 24
+        self.cmds = {}
         self.log = []
         self.run(0.3)
 
@@ -59,8 +61,17 @@ class Rig:
                 rx[slots.SLOT_SERVO + n - 1] = round(self.servo[n] * 10) if n in self.servo else -1
                 rx[slots.SLOT_DC + n - 1] = round(self.volt[n] * 1000)
             rx[slots.SLOT_FLAGS] = 1 | (2 if self.moving_flag else 0)
-            self.c.on_feedback(rx, self.now)
-        self.out = self.c.tick(self.now)
+            # 基板が2枚でも同じ返事を両方から送る（各基板の返事のうち、その基板につないだ物の値だけが使われる）
+            for d in self.boards_on:
+                self.c.on_feedback(rx, self.now, d)
+        cmds = self.c.commands(self.c.tick(self.now))
+        self.cmds = cmds
+        base, hand = cmds.get(self.cfg.device_id), cmds.get(self.cfg.hand_device_id)
+        # 2枚の指令を1つに重ねて、以下はモータ・サーボ・DC が1つの指令を受け取ったように進める
+        self.out = list(base or hand)
+        if base and hand:
+            self.out[slots.SLOT_SERVO:slots.SLOT_DC + 2] = hand[slots.SLOT_SERVO:slots.SLOT_DC + 2]
+            self.out[slots.SLOT_FLAGS] = base[slots.SLOT_FLAGS] | hand[slots.SLOT_FLAGS]
         assert all(-32768 <= v <= 32767 for v in self.out)
         for m in (1, 2):
             b = (m - 1) * 6
@@ -398,3 +409,72 @@ def test_heartbeat_never_zero_and_always_changes():
         seen.append(n)
         v = n
     assert seen[-5:] == [1, 2, 3, 4, 5]
+
+
+# ---------------- 基板2枚（DAMIAO の基板と手先の基板） ----------------
+
+BASE_ID, HAND_ID = 211, 212
+
+
+def test_two_boards_each_get_only_their_own_values(raw):
+    r = Rig(raw)
+    assert r.c.boards == [BASE_ID, HAND_ID]
+    r.start()
+    r.held = {'r1', 'circle'}
+    r.sticks = {'left_y': 0.5, 'right_x': 0.5}
+    r.run(0.5)
+    base, hand = r.cmds[BASE_ID], r.cmds[HAND_ID]
+    assert base[slots.SLOT_FLAGS] & 1 and hand[slots.SLOT_FLAGS] & 1          # どちらにも「動かしてよい」
+    assert base[1] != 0 and hand[:12] == [0] * 12                            # DAMIAO の速さは DAMIAO の基板だけ
+    assert hand[slots.SLOT_DC] > 0 and hand[slots.SLOT_SERVO] > 0 and hand[slots.SLOT_FLAGS] & 0b110
+    assert base[slots.SLOT_SERVO:slots.SLOT_DC + 2] == [0] * 4 and base[slots.SLOT_FLAGS] == 1  # DC とサーボは手先だけ
+    assert base[slots.SLOT_HEARTBEAT] == hand[slots.SLOT_HEARTBEAT] != 0
+    assert '基板: DAMIAO（211）返事あり、手先（212）返事あり' in r.c.status(r.now)
+
+
+@pytest.mark.parametrize('silent, word', [(HAND_ID, '手先の基板 212）'), (BASE_ID, 'DAMIAOの基板 211）')])
+def test_either_board_going_silent_stops_everything(raw, silent, word):
+    r = Rig(raw)
+    r.start()
+    r.held = {'r1', 'circle'}
+    r.sticks = {'left_y': 0.5}
+    r.run(0.3)
+    r.boards_on.remove(silent)
+    r.run(0.7)
+    assert r.stopped and any(word in t and '返事が途絶えた' in t for t in r.log if t.startswith('停止しました')), r.log
+    assert '返事なし' in r.c.status(r.now)
+    r.boards_on.append(silent)
+    r.run(1.0)
+    assert not r.c.running
+
+
+def test_a_board_that_never_answered_gets_no_commands(raw):
+    """返事がまだ来ていない基板には「何も変えない」を送る。サーボの角度を引き継ぐ前に信号を止めさせない。"""
+    r = Rig(raw)
+    r.boards_on = [BASE_ID]
+    r.c = Controller(r.cfg, 'taiken')
+    r.run(0.5)
+    assert r.cmds[HAND_ID] == [0] * 24 and r.cmds[BASE_ID][slots.SLOT_HEARTBEAT] != 0
+    r.tap('share', sec=1.1)
+    r.tap('options', sec=1.1)
+    assert not r.c.running and any('ESP32（手先の基板 212）の返事が来ていない' in t for t in r.log), r.log
+
+
+def test_unused_board_is_not_waited_for(raw):
+    for n in ('hand', 'z', 'right_arm', 'left_arm'):
+        raw['axes'][n]['use'] = False
+    r = Rig(raw)
+    assert r.c.boards == [BASE_ID]
+    r.start()
+    assert 'SW3' not in r.c.status(r.now) and '基板:' not in r.c.status(r.now)
+
+
+def test_one_board_when_hand_device_id_is_left_out(raw):
+    del raw['hand_device_id']
+    r = Rig(raw)
+    assert r.c.boards == [BASE_ID]
+    r.start()
+    r.held = {'r1', 'circle'}
+    r.sticks = {'left_y': 0.5}
+    r.run(0.3)
+    assert r.cmds[BASE_ID][1] != 0 and r.cmds[BASE_ID][slots.SLOT_DC] > 0  # 1枚に全部送る（今までどおり）

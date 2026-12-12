@@ -10,6 +10,7 @@ def test_shipped_yaml_is_valid():
     cfg = config.load(ROBOT_YAML)
     assert set(cfg.modes) == {'chosei', 'ude', 'taiken', 'jitsuen'}
     assert [a.kind for a in cfg.axes.values()] == ['damiao', 'damiao', 'servo', 'servo', 'dc', 'dc']
+    assert [cfg.board_of(a) for a in cfg.axes.values()] == [211, 211, 212, 212, 212, 212]
 
 
 def _set(d, path, value):
@@ -27,6 +28,8 @@ AX, ST = ['axes'], ['sequences', 'pick', 'steps']
     (AX + ['r', 'max_vel'], 13.5, 'max_vel'),            # ファームの上限（13 rad/s）より速い
     (AX + ['theta', 'pos_ratio'], 0.5, 'pos_ratio'),      # 1 より小さい（返事が出力軸より遅いことはない）
     (AX + ['theta', 'pos_ratio'], 'x', 'pos_ratio'),
+    (['hand_device_id'], 256, 'hand_device_id'),
+    (['hand_device_id'], '212', 'hand_device_id'),
     (AX + ['hand', 'max_vel'], 200, 'max_vel'),          # 同じ。PWM_SERVOS の速さは180度/秒
     (AX + ['r', 'max_acc'], 0, 'max_acc'),
     (AX + ['r', 'unit'], 'cm', 'unit'),

@@ -19,7 +19,7 @@ SPDX-License-Identifier: MIT
 #define MD2P 5 // ENC2_A: PWM
 #define MD2D 6 // ENC2_B: DIR
 
-// SW1/SERVO1 コネクタ = サーボ1、SW2/SERVO2 コネクタ = サーボ2、SW3 コネクタ = スイッチ（GNDに落ちるとON）
+// 基板の印字 MULTI1 = サーボ1、MULTI2 = サーボ2、MULTI3 = スイッチ（GNDに落ちるとON）。ピンは E（＋）・S・G（−）
 #define SERVO1 7
 #define SERVO2 8
 #define SW3 9

@@ -1,6 +1,6 @@
 /*====================================================================
 <config.hpp>
-Ritsu may CAN（創機立動基板 = SOKI 基板 1枚）の設定。
+Ritsu may CAN（創機立動基板 = SOKI 基板 2枚）の設定。
 実機に合わせて変える値はこのファイルに集めてある。【仮】は実機で確かめるまでの値。
 
 PC側 ritsumaycan_control/config/robot.yaml と対になる値がある（DEVICE_ID・モータの台数・
@@ -14,9 +14,20 @@ SPDX-License-Identifier: MIT
 #pragma once
 #include <Arduino.h>
 
+// 基板は2枚。同じソースを、platformio.ini の env で役目を変えて書き込む（2026-12-12 に2枚に分けた）。
+//   env:base  DAMIAO の基板。CAN で DAMIAO を動かす。ピンの物（DC・サーボ）も動くが、何もつながない
+//   env:hand  手先の基板。DC・サーボ・スイッチだけ。CAN は使わない（ドライバも入れない）
 // PCとのフレームに入れる番号。トピック名 serial_tx_211 / serial_rx_211 の 211。
 // 独ステ(201)などと違う番号にしてある。スロット12以降の意味が違うため、同じ番号にしないこと。
-#define DEVICE_ID 211
+#define BASE_DEVICE_ID 211
+#define HAND_DEVICE_ID 212
+#ifdef RITSUMAYCAN_HAND
+#define DEVICE_ID HAND_DEVICE_ID
+#define USE_DAMIAO 0
+#else
+#define DEVICE_ID BASE_DEVICE_ID
+#define USE_DAMIAO 1
+#endif
 
 // ================= Damiao =================
 // 1行=1台。上から モータ1、モータ2（PC側 robot.yaml の motor: の番号）。
@@ -65,7 +76,7 @@ SPDX-License-Identifier: MIT
 #define MD_PWM_MAX ((1 << MD_PWM_RESOLUTION) - 1)
 
 // ================= 手先: PWMサーボ =================
-// 1行=1個。上から サーボ1（SERVO1 コネクタ）、サーボ2（SERVO2 コネクタ）。PC側 robot.yaml の servo: の番号。
+// 1行=1個。上から サーボ1（MULTI1 コネクタ）、サーボ2（MULTI2 コネクタ）。手先用の基板（env:hand）につなぐ。PC側 robot.yaml の servo: の番号。
 //   パルス幅[us] の最小・最大と、その間で回る角度[度]: サーボの型番に合わせる【仮】
 //   動かしてよい範囲[度]: 機構に当たらない範囲まで狭める【仮】
 //   速さ[度/秒]: PC がどんな角度を送っても、これより速くは動かさない

@@ -127,7 +127,7 @@ class Rig:
         self.press(9, 1.3)
         self.hold_controls()
         self.wait('スティックで腕が伸び、○で手先の腕が開く',
-                  lambda: self.fb.motors[1].velocity > 3.5 and self.hfb.dc_volt[1] == 2.0, 3.0)
+                  lambda: self.fb.motors[1].velocity > 3.5 and self.hfb.dc_volt[2] == 2.0 and self.hfb.dc_volt[1] == 0.0, 3.0)  # 腕は ENC2（DC2）の1組だけ
 
 
 def main():

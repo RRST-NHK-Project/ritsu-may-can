@@ -40,3 +40,10 @@ def test_dc_voltage():
     for a in shipped()['axes'].values():
         if 'dc' in a:
             assert a['fw_max_volt'] * 1000 == _define('DC_MAX_MV')
+
+
+def test_dc_slew():
+    # 電圧の変わり方の上限。PC [V/s] とファーム [mV/ms] は同じ数になる。robot.yaml に書かなければ 30
+    for a in shipped()['axes'].values():
+        if 'dc' in a:
+            assert a.get('slew', 30.0) == _define('DC_SLEW_MV_PER_MS')

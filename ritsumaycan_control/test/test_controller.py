@@ -163,13 +163,75 @@ def test_every_trouble_stops_and_does_not_restart_by_itself(raw, what, word):
     r.run(0.3)
     assert not r.stopped and r.moving_flag and r.volt[RIGHT] > 0
     what(r)
-    r.run(0.7)
+    r.run(1.8)  # 途絶の判定に0.5秒。DAMIAO 以外の理由で止めた時は、さらに1秒減速させてから脱力する
     assert r.stopped and any(word in t for t in r.log if t.startswith('停止しました')), r.log
     hand = r.servo[HAND]
     r.joy_on = r.rx_on = True
     r.dead_motor, r.state[1] = None, 0
     r.run(2.0)  # スティックとボタンは押したまま
     assert r.stopped and not r.c.running and r.servo[HAND] == hand  # サーボはその角度を保つ
+
+
+def _hand_board_silent(r): r.boards_on.remove(HAND_ID)
+
+
+@pytest.mark.parametrize('what', [_options, _joy, _hand_board_silent])
+def test_stop_brakes_damiao_then_relaxes(raw, what):
+    """運転中に止めたら、DAMIAO は惰性で振れないよう速度0まで減速して約1秒踏ん張り、その後に脱力する。"""
+    r = Rig(raw)
+    r.start()
+    r.sticks = {'left_y': 1.0}
+    r.held = {'circle'}
+    r.run(0.5)
+    v = r.vel[1]
+    assert v > 1.0
+    what(r)
+    for _ in range(100):
+        if not r.c.running:
+            break
+        r.step()
+    assert not r.c.running and '減速' in r.log[-1], r.log
+    assert r.out[0] == slots.MODE_VEL and 0.0 < r.vel[1] < v  # 脱力せず、減速している
+    assert not r.moving_flag and r.volt == {RIGHT: 0.0, LEFT: 0.0}  # DC はすぐ止まる
+    r.run(0.4)
+    assert r.out[0] == slots.MODE_VEL and r.vel[1] == 0.0  # 速度0で踏ん張っている
+    assert '減速' in r.c.status(r.now)
+    r.run(0.7)
+    assert r.out[:slots.SLOT_SERVO] == [0] * slots.SLOT_SERVO  # 脱力した
+
+
+@pytest.mark.parametrize('what', [_esc, _fault, _usb])
+def test_damiao_trouble_relaxes_at_once(raw, what):
+    """DAMIAO か、その基板に何かあって止めた時は、減速させずにすぐ脱力する。"""
+    r = Rig(raw)
+    r.start()
+    r.sticks = {'left_y': 1.0}
+    r.run(0.5)
+    what(r)
+    for _ in range(100):
+        if not r.c.running:
+            break
+        r.step()
+    assert not r.c.running and '減速' not in r.log[-1], r.log
+    assert r.out[:slots.SLOT_SERVO] == [0] * slots.SLOT_SERVO
+
+
+def test_second_robot_node_stops_and_blocks_start(raw):
+    """ノードが二重起動を見つけたら、すぐ脱力して止め、解消するまで始動させない。"""
+    r = Rig(raw)
+    r.start()
+    r.sticks = {'left_y': 1.0}
+    r.run(0.3)
+    r.c.set_conflict('二重起動')
+    r.run(0.1)
+    assert not r.c.running and r.out[:slots.SLOT_SERVO] == [0] * slots.SLOT_SERVO
+    r.sticks = {}
+    r.tap('options', sec=1.1)
+    assert not r.c.running and '二重起動' in r.log[-1]
+    r.c.set_conflict(None)
+    r.tap('options', sec=1.1)
+    r.run(0.1)
+    assert r.c.running
 
 
 def test_stop_press_does_not_count_as_the_next_start(raw):
@@ -243,6 +305,19 @@ def test_arms_run_only_while_held_at_full_voltage(raw):
     r.held = set()
     r.run(0.2)
     assert r.volt == {RIGHT: 0.0, LEFT: 0.0}
+
+
+def test_shipped_arms_use_only_enc2():
+    """出荷の robot.yaml（2026-12-13 の配線、MD の信号は ENC2 の1組だけ）では、○・× で DC2 だけに出す。"""
+    r = Rig(shipped())
+    assert 'right_arm' not in r.c.axes
+    r.start()
+    r.held = {'circle'}
+    r.run(0.3)
+    assert r.volt == {RIGHT: 0.0, LEFT: 2.0}
+    r.held = {'cross'}
+    r.run(0.3)
+    assert r.volt == {RIGHT: 0.0, LEFT: -2.0}
 
 
 def test_one_arm_at_a_time_mode(raw):
@@ -398,7 +473,7 @@ def test_shipped_settings_move_in_mm_and_degrees():
     r.run(6.0)
     assert 295 < r.at('r') < 300.5 and 87 < r.at('hand') < 90.1
     assert 87 < r.at('z') < 90.1  # 右スティック上下で手先の上下（z）も動く
-    assert '左の腕: +0.0V' in r.c.status(r.now)
+    assert '手先の腕: +0.0V' in r.c.status(r.now) and '右の腕' not in r.c.status(r.now)  # ENC1 は未配線
 
 
 def test_heartbeat_never_zero_and_always_changes():
@@ -440,7 +515,7 @@ def test_either_board_going_silent_stops_everything(raw, silent, word):
     r.sticks = {'left_y': 0.5}
     r.run(0.3)
     r.boards_on.remove(silent)
-    r.run(0.7)
+    r.run(1.8)  # 途絶の判定に0.5秒。手先の基板が途絶えた時は、DAMIAO を1秒減速させてから脱力する
     assert r.stopped and any(word in t and '返事が途絶えた' in t for t in r.log if t.startswith('停止しました')), r.log
     assert '返事なし' in r.c.status(r.now)
     r.boards_on.append(silent)

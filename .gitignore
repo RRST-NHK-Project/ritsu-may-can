@@ -4,3 +4,7 @@ __pycache__/
 # CAD は大きく、公開するか決めていないので入れない
 *.step
 *.stp
+# colcon の生成物。リポジトリの中で colcon build しない（2026-12-13 に間違えて入り、古い robot.yaml が残った）
+build/
+install/
+log/

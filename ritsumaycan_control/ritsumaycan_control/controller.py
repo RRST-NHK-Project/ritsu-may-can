@@ -2,6 +2,8 @@
 
 状態は2つだけ:
   停止  DAMIAO は脱力、DC は止まり、サーボはその角度を保つ。起動直後と、何かあった後はここ。
+        運転中から止めた時は、DAMIAO を加速の上限で速度0まで減速させ、BRAKE_SEC 踏ん張らせてから脱力する
+        （惰性で腕が振れないように）。DAMIAO・その基板に何かあって止めた時は、すぐ脱力する。
   運転  スティックとボタンで動く。離すと、DAMIAO は速度0で踏ん張り、サーボはその角度を保ち、DC は止まる。
 
   停止 → 運転  スティックを離した状態で options を1秒長押し
@@ -29,6 +31,7 @@ JOY_TIMEOUT_SEC = 0.5
 RX_TIMEOUT_SEC = 0.5
 MOTOR_TIMEOUT_SEC = 0.5    # DAMIAO の返事の回数が増えない時間
 READY_TIMEOUT_SEC = 2.0    # 始動してから全部に力が入るまで（普段は約0.4秒）
+BRAKE_SEC = 1.0            # 止めた後に DAMIAO を速度0で踏ん張らせる時間（体験の速さなら約0.5秒で止まる）
 
 POS_KP = 4.0               # 位置合わせの強さ [1/s]
 DAMIAO_TOLERANCE = 0.03    # 着いたとみなす誤差 [rad]
@@ -250,6 +253,9 @@ class Controller:
         self._servos = {n: a for n, a in self.axes.items() if isinstance(a, ServoAxis)}
         self._dcs = {n: a for n, a in self.axes.items() if isinstance(a, DcAxis)}
         self.running = False
+        self._brake_until = -math.inf   # この時刻まで、止めた DAMIAO を速度0へ減速させる
+        self._braking = False
+        self._conflict: Optional[str] = None  # ノードの外で見つけた、運転してはいけない理由
         self.events: List[Tuple[str, str]] = []  # (重さ, 文)。ノードが取り出して表示する
 
         self._heartbeat = 0
@@ -288,7 +294,7 @@ class Controller:
         self._pressed |= new
         if self.running:
             if 'options' in new:
-                self._stop('options が押された', 'info')
+                self._stop('options が押された', 'info', now)
         else:
             for b in ('options', 'share'):
                 if b in new:
@@ -355,24 +361,28 @@ class Controller:
         if self.running:
             reason = self._trouble(now)
             if reason:
-                self._stop(reason, 'error')
+                self._stop(reason, 'error', now)
         else:
             self._handle_long_press(now)
 
         self._heartbeat = slots.next_heartbeat(self._heartbeat)
         if self.running:
             self._drive(now, dt, pressed)
+        else:
+            self._brake(now, dt)
         return self._encode()
 
     def _encode(self) -> List[int]:
-        vel = {a.cfg.number: a.sign * a.cmd for a in self._damiaos.values()} if self.running else {}
+        damiao_on = self.running or self._braking
+        vel = {a.cfg.number: a.sign * a.cmd for a in self._damiaos.values()} if damiao_on else {}
         deg = {a.cfg.number: math.degrees(a.target) for a in self._servos.values() if a.target is not None}
         volt = {a.cfg.number: a.sign * a.cmd for a in self._dcs.values()} if self.running else {}
         return slots.encode_command(self._heartbeat, vel, deg, volt, self.running)
 
     def shutdown_command(self) -> List[int]:
-        """終了する時に送る「止まれ」。サーボはその角度を保つ。"""
+        """終了する時に送る「止まれ」。サーボはその角度を保つ。DAMIAO はすぐ脱力する。"""
         self.running = False
+        self._brake_until, self._braking = -math.inf, False
         if not self._fbs:
             return slots.encode_command(0)
         self._heartbeat = slots.next_heartbeat(self._heartbeat)
@@ -409,7 +419,9 @@ class Controller:
 
     def blockers(self, now: float) -> List[str]:
         """始動できない理由。空なら始動できる。"""
-        out = []
+        out = [self._conflict] if self._conflict else []
+        if self._braking:
+            out.append('止めたばかりで、DAMIAO を減速させている（約1秒待つ）')
         if now - self._pad_time > JOY_TIMEOUT_SEC:
             out.append('コントローラの入力が来ていない')
         elif not self._pad.sticks_neutral():
@@ -442,6 +454,7 @@ class Controller:
             self._event('warn', '始動できません: ' + '、'.join(reasons))
             return
         self.running = True
+        self._brake_until, self._braking = -math.inf, False
         self._started_at = now
         self._all_ready = False
         for a in self.axes.values():
@@ -450,14 +463,48 @@ class Controller:
             a.begin()
         self._event('info', f'始動しました（{self.mode.name}）。options で停止')
 
-    def _stop(self, reason: str, level: str) -> None:
-        self.running = False
+    def _stop(self, reason: str, level: str, now: float) -> None:
+        was_running, self.running = self.running, False
         self._seq = None
         self._dc_step = {}
         self._long.clear()
+        brake = was_running and bool(self._damiaos) and self._can_brake(now)
+        self._brake_until = now + BRAKE_SEC if brake else -math.inf
+        self._braking = brake
         for a in self.axes.values():
-            a.rest()
-        self._event(level, f'停止しました: {reason}')
+            if brake and isinstance(a, DamiaoAxis):
+                a.goal = None  # 今の速さは残し、_brake で0へ減速させる
+            else:
+                a.rest()
+        self._event(level, f'停止しました: {reason}' + ('（DAMIAO は減速させてから脱力）' if brake else ''))
+
+    def _can_brake(self, now: float) -> bool:
+        """止めた DAMIAO を、減速させて踏ん張らせてよいか。DAMIAO・その基板に何かあった時と、
+        ノードの二重起動を見つけた時は、すぐ脱力する。"""
+        d = self.cfg.device_id
+        fb = self._fbs.get(d)
+        if self._conflict or fb is None or d in self._stale(now) or not fb.link_alive or fb.latched:
+            return False
+        return all(a.alive(now) and a.ready() for a in self._damiaos.values())
+
+    def _brake(self, now: float, dt: float) -> None:
+        """止めた後の BRAKE_SEC の間、DAMIAO を加速の上限で速度0へ減速させ、そのまま踏ん張らせる。"""
+        self._braking = now < self._brake_until and self._can_brake(now)
+        if not self._braking:
+            self._brake_until = -math.inf
+            for a in self._damiaos.values():
+                a.cmd = 0.0
+            return
+        for a in self._damiaos.values():
+            a.drive(0.0, dt)
+
+    def set_conflict(self, text: Optional[str]) -> None:
+        """ノードの外で見つけた、運転してはいけない理由（robot_node の二重起動など）。None で解除。"""
+        self._conflict = text
+
+    @property
+    def conflict(self) -> Optional[str]:
+        return self._conflict
 
     def _set_zero(self, now: float) -> None:
         dead = [self.board_name(d).strip() for d in self._stale(now)] + [a.cfg.label for a in self.axes.values() if not a.alive(now)]
@@ -477,6 +524,8 @@ class Controller:
 
     def _trouble(self, now: float) -> Optional[str]:
         """運転を続けられない理由。無ければ None。"""
+        if self._conflict:
+            return self._conflict
         if now - self._pad_time > JOY_TIMEOUT_SEC:
             return 'コントローラの入力が途絶えた'
         stale = self._stale(now)

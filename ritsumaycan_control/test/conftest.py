@@ -26,6 +26,12 @@ def raw():
     for name, rng in (('r', [-1.5, 1.5]), ('theta', None)):
         d['axes'][name].update(unit='mm', per_turn=2 * math.pi, max_vel=3.0, max_acc=10.0, range=rng)
     d['axes']['z']['use'] = True
+    # 腕は、左右を別々に配線した形で試す（出荷の robot.yaml は 2026-12-13 の配線どおり、ENC2 の1組だけ）
+    d['axes']['right_arm']['use'] = True
+    d['axes']['left_arm']['invert'] = True
+    d['controls']['kihon']['hold'] = {'circle': {'right_arm': 1, 'left_arm': 1}, 'cross': {'right_arm': -1, 'left_arm': -1}}
+    d['controls']['hitotsuzutsu']['hold'] = {'circle': {'right_arm': 1}, 'cross': {'right_arm': -1},
+                                            'triangle': {'left_arm': 1}, 'square': {'left_arm': -1}}
     d['controls']['kihon']['toggle'] = {'triangle': [{'hand': 0}, {'hand': 45}]}
     d['sequences'] = {
         'pick': {'button': 'square', 'steps': [

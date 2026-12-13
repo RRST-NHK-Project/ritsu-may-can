@@ -40,11 +40,15 @@ SPDX-License-Identifier: MIT
 //   速度の上限[rad/s]: 出力軸。ここより速い指令は丸める
 // IDは damiao_ctrl/scripts/dm_usbcan_param.py の scan で調べて合わせる。
 // 【仮】ID は NHK の決まり（モータn = ESC_ID n, MST_ID 0x20+n）に合わせた値で、実機は未確認。
-// 【仮】速度の上限 10rad/s（r で約150mm/s、θ で約190度/s）は、機構に付けて回したことが無いための低い値。
-//       モータの実力は DM2325 が 45.6、DM3519 が 40（damiao_ctrl 開発ガイド 4.1）。
+// 速度の上限は、PC 側の不具合で速い指令が出ても止められるよう、robot.yaml の max_vel の少し上にする。
+//   r:  13 rad/s（約195 mm/s。max_vel 180 mm/s の約1.08倍）
+//   θ:  3 rad/s（約57度/s。max_vel 45度/s の約1.3倍。2026-12-13 に 10 から下げた）
+//   θ を速くする時は、robot.yaml の max_vel と fw_max_vel も上げ、controller.py の位置の折り返し
+//   （ギヤ手前の角度は出力軸の約19倍で回る。返事 50Hz の1周期で 12.5 rad を超えると読み違える）も見直すこと。
+//   モータの実力は DM2325 が 45.6、DM3519 が 40（damiao_ctrl 開発ガイド 4.1）。
 #define DAMIAO_MOTORS {                                      \
     {0x01, 0x021, 13.0f}, /* モータ1: DM2325 腕の伸縮r。13 rad/s で約195 mm/s */ \
-    {0x02, 0x022, 10.0f}, /* モータ2: DM3519 根本の回転θ */  \
+    {0x02, 0x022, 3.0f},  /* モータ2: DM3519 根本の回転θ。3 rad/s で約57度/s */ \
 }
 
 // PCからの指令がこの時間途絶えたら全部止める[ms]。途絶の判定は serial_task.cpp の

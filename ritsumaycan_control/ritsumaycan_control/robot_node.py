@@ -5,6 +5,7 @@
   <ID> は基板ごと（DAMIAO の基板 = robot.yaml の device_id、手先の基板 = hand_device_id）。
 
 指令を出すノードは1つだけにする（2つ起動すると、互いの指令を上書きし合う）。
+同じ serial_tx_<ID> に指令を出す robot_node がほかにも見つかったら、止めて始動させない（両方とも止まる）。
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ from . import config, slots
 from .controller import Controller
 
 RATE_HZ = 50.0
+CONFLICT_CHECK_SEC = 1.0
+CONFLICT_CONFIRM = 2       # 二重起動とみなすまでに、続けて見つかる回数
 
 
 class RobotNode(Node):
@@ -43,6 +46,8 @@ class RobotNode(Node):
         self.create_subscription(Joy, 'joy', self._on_joy, 10)
         self.create_timer(1.0 / RATE_HZ, self._on_timer)
         self.create_timer(0.5, self._on_status)
+        self._conflict_seen = 0
+        self.create_timer(CONFLICT_CHECK_SEC, self._check_other_nodes)
         names = '、'.join(f'{d}（{"DAMIAO" if d == cfg.device_id else "手先"}）' if len(ids) > 1 else str(d) for d in ids)
         self.get_logger().info(f'設定 {path} / mode={mode} / ESP32 の番号 {names}')
 
@@ -69,6 +74,25 @@ class RobotNode(Node):
             else:
                 log.info(text)
         self.controller.events.clear()
+
+    def _same_nodes(self, topic: str) -> int:
+        me = self.get_name()
+        return sum(1 for i in self.get_publishers_info_by_topic(topic) if i.node_name == me)
+
+    def _check_other_nodes(self) -> None:
+        # 同じ名前のノード（robot_node）が同じ serial_tx_<ID> に指令を出していたら、二重起動とみなす。
+        # ros2can も起動の途中で一瞬だけ serial_tx に出す側として現れるので、名前で見分け、
+        # CONFLICT_CONFIRM 回続けて見つかった時だけ止める
+        others = [d for d in self._tx if self._same_nodes(f'serial_tx_{d}') > 1]
+        self._conflict_seen = self._conflict_seen + 1 if others else 0
+        text = (f'serial_tx_{others[0]} に指令を出す robot_node がほかにもある（二重起動。片方を止める）'
+                if self._conflict_seen >= CONFLICT_CONFIRM else None)
+        if text != self.controller.conflict:
+            if text:
+                self.get_logger().error(text)
+            else:
+                self.get_logger().info('指令を出すノードが1つに戻りました')
+        self.controller.set_conflict(text)
 
     def _on_status(self) -> None:
         self._status.publish(String(data=self.controller.status(time.monotonic())))

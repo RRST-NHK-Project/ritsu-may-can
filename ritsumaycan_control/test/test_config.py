@@ -40,7 +40,7 @@ AX, ST = ['axes'], ['sequences', 'pick', 'steps']
     (AX + ['hand', 'servo'], 3, 'servo'),                # SERVO3 は無い
     (AX + ['hand', 'center'], 400, 'center'),
     (AX + ['hand', 'start'], 120, 'start'),              # range の外
-    (AX + ['right_arm', 'max_volt'], 5.0, 'max_volt'),   # ファームの上限 4.5V より高い
+    (AX + ['right_arm', 'max_volt'], 5.0, 'max_volt'),   # ファームの上限 3.0V より高い
     (AX + ['right_arm', 'dc'], 2, 'dc'),                 # left_arm と同じコネクタ
     (AX + ['right_arm', 'range'], [0, 1], 'range'),      # DC に範囲は無い
     (AX + ['r', 'invert'], 'yes', 'invert'),

@@ -1,0 +1,7 @@
+Metadata-Version: 2.1
+Name: ritsumaycan-control
+Version: 0.1.0
+Summary: キャチロボ2026 Ritsu may CAN を PS4 コントローラで動かすパッケージ
+Maintainer: RRST NHK Project
+Maintainer-email: rrst@example.com
+License: MIT

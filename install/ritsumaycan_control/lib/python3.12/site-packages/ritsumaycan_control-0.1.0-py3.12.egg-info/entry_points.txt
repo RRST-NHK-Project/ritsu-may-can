@@ -1,0 +1,3 @@
+[console_scripts]
+fake_board = ritsumaycan_control.fake_board:main
+robot_node = ritsumaycan_control.robot_node:main

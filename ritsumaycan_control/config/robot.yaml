@@ -3,8 +3,8 @@
 # --symlink-install でビルドしてあれば、書き換えて起動し直すだけで効く。
 
 # 基板は2枚（2026-12-12 に分けた）。番号は firmware/ritsumaycan_211/src/config.hpp の BASE_DEVICE_ID・HAND_DEVICE_ID
-device_id: 211          # DAMIAO（CAN）をつなぐ基板。ファームは env:base
-hand_device_id: 212     # 手先の DC（ENC1・ENC2）とサーボ（MULTI1・MULTI2）をつなぐ基板。ファームは env:hand
+device_id: 212          # DAMIAO（CAN）をつなぐ基板。ファームは env:base
+hand_device_id: 211    # 手先の DC（ENC1・ENC2）とサーボ（MULTI1・MULTI2）をつなぐ基板。ファームは env:hand
                         # 省くと device_id と同じ基板（1枚で全部つなぐ）
 
 # ---------------- 軸 ----------------
@@ -78,14 +78,14 @@ axes:
     use: true
     invert: false       # + で腕が開く向きにしたい【仮】
     max_volt: 2.0       # [V] 押している間にかける電圧。260モーターの定格は3V【仮】
-    fw_max_volt: 4.5    # config.hpp の DC_MAX_MV と同じ値 [V]
+    fw_max_volt: 3.0    # config.hpp の DC_MAX_MV と同じ値 [V]
   left_arm:
     dc: 2               # 手先の基板の ENC2 コネクタの MD
     label: 左の腕
     use: true
     invert: true        # 右と対称に動くように【仮】
     max_volt: 2.0
-    fw_max_volt: 4.5
+    fw_max_volt: 3.0
 
 # ---------------- 操作の割り当て ----------------
 # 入力: {軸: 割合}。割合は max_vel に掛ける（-1〜1。負なら逆向き）。1つの入力で何軸でも動かせる。

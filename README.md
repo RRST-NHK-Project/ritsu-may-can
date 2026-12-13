@@ -189,7 +189,7 @@ ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken sim:=$(pwd)/f
  [創機立動基板 DAMIAO 用（ID 211）]            [創機立動基板 手先用（ID 212）]
    └─ CAN ──► DM3519（根本の回転）、           ├─ MULTI1・2 ──► 手先の向きのサーボ（25kg）、手先の上下のサーボ
               DM2325（腕の伸縮）               ├─ ENC1・2 ──► モータドライバ（MDD20A）──► 手先の腕の DC モータ ×2
-                                               └─ XT30 ◄── サーボの電源
+                                               └─ XT30 ◄── サーボの電源（DCDC で 6.0〜6.5V。MDD20A は 24V に直結）
 ```
 
 基板は2枚とも同じ作りです（GitHub の [kicad-ws](https://github.com/RRST-NHK-Project/kicad-ws) の `XIAO/XIAO ESP32-S3-SMD`）。USB 端子を上にした時のコネクタの位置とピンの並びは次のとおりです。

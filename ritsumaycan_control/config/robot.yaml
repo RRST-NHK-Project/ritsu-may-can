@@ -3,8 +3,8 @@
 # --symlink-install でビルドしてあれば、書き換えて起動し直すだけで効く。
 
 # 基板は2枚（2026-12-12 に分けた）。番号は firmware/ritsumaycan_211/src/config.hpp の BASE_DEVICE_ID・HAND_DEVICE_ID
-device_id: 212          # DAMIAO（CAN）をつなぐ基板。ファームは env:base
-hand_device_id: 211    # 手先の DC（ENC1・ENC2）とサーボ（MULTI1・MULTI2）をつなぐ基板。ファームは env:hand
+device_id: 211          # DAMIAO（CAN）をつなぐ基板。ファームは env:base
+hand_device_id: 212     # 手先の DC（ENC1・ENC2）とサーボ（MULTI1・MULTI2）をつなぐ基板。ファームは env:hand
                         # 省くと device_id と同じ基板（1枚で全部つなぐ）
 
 # ---------------- 軸 ----------------

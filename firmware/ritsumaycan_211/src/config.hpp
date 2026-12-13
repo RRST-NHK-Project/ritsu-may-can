@@ -17,13 +17,17 @@ SPDX-License-Identifier: MIT
 // 基板は2枚。同じソースを、platformio.ini の env で役目を変えて書き込む（2026-12-12 に2枚に分けた）。
 //   env:base  DAMIAO の基板。CAN で DAMIAO を動かす。ピンの物（DC・サーボ）も動くが、何もつながない
 //   env:hand  手先の基板。DC・サーボ・スイッチだけ。CAN は使わない（ドライバも入れない）
+//   env:one   手先の基板（ID 212 のまま）に CAN も入れ、1枚で全部動かす（2026-12-13、DAMIAO の基板が USB に出てこなくなったため）
 // PCとのフレームに入れる番号。トピック名 serial_tx_211 / serial_rx_211 の 211。
 // 独ステ(201)などと違う番号にしてある。スロット12以降の意味が違うため、同じ番号にしないこと。
 #define BASE_DEVICE_ID 211
 #define HAND_DEVICE_ID 212
-#ifdef RITSUMAYCAN_HAND
+#if defined(RITSUMAYCAN_HAND)
 #define DEVICE_ID HAND_DEVICE_ID
 #define USE_DAMIAO 0
+#elif defined(RITSUMAYCAN_ONE)
+#define DEVICE_ID HAND_DEVICE_ID
+#define USE_DAMIAO 1
 #else
 #define DEVICE_ID BASE_DEVICE_ID
 #define USE_DAMIAO 1

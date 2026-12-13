@@ -1,6 +1,0 @@
-source;share/ritsumaycan_control/hook/pythonpath.ps1
-source;share/ritsumaycan_control/hook/pythonpath.dsv
-source;share/ritsumaycan_control/hook/pythonpath.sh
-source;share/ritsumaycan_control/hook/ament_prefix_path.ps1
-source;share/ritsumaycan_control/hook/ament_prefix_path.dsv
-source;share/ritsumaycan_control/hook/ament_prefix_path.sh

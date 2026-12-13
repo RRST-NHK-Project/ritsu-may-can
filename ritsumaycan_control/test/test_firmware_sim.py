@@ -118,6 +118,14 @@ def hand(sim_path):
     b.close()
 
 
+@pytest.fixture
+def one(sim_path):
+    """1枚で全部の基板（env:one）。ID は手先と同じ 212 で、DAMIAO と CAN も動かす。"""
+    b = Board(sim_path + '_one', device_id=212)
+    yield b
+    b.close()
+
+
 # ---------------- DAMIAO ----------------
 
 def test_motor_slots_and_limit(board):
@@ -290,3 +298,38 @@ def test_hand_board_does_not_run_damiao_or_can(hand):
 def test_hand_board_ignores_frames_for_the_damiao_board(hand):
     hand.device_id = 211  # 番号違いの指令だけ送る。手先の基板には届いていないのと同じ
     hand.until(lambda f: not f.link_alive, 1.0)
+
+
+# ---------------- 1枚で全部の基板（env:one、ID 212） ----------------
+
+def test_one_board_answers_as_212_and_drives_damiao_dc_and_servo(one):
+    assert one.ids == {212}
+    one.move, one.vel, one.dc, one.servo = True, {1: 3.0}, {1: 2.0}, {1: 100.0}
+    one.until(lambda f: abs(f.motors[1].velocity - 3.0) < 0.15 and f.dc_volt[1] == 2.0 and f.servo_deg[1] == 100.0, 2.0)
+    assert one.fb.can.state == 1  # CAN が動いている（env:hand は 0 の「停止」）
+    md1, _, servo1, _ = one.io()
+    assert md1 == round(2000 * MD_PWM_MAX / MD_SUPPLY_MV) and servo1 == pytest.approx(500 + 2000 * 100 / 270, abs=2)
+
+
+# ---------------- whoami（番号と CAN の状態を読むだけの道具） ----------------
+
+@pytest.mark.parametrize('suffix, word', [('', 'env:base'), ('_hand', 'env:hand'), ('_one', 'env:one')])
+def test_whoami_tells_the_build_without_sending(sim_path, suffix, word):
+    from ritsumaycan_control import whoami
+    p = subprocess.Popen([sim_path + suffix], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        fd = p.stdout.fileno()
+        os.set_blocking(fd, False)
+
+        def read(n):
+            try:
+                return os.read(fd, n)
+            except BlockingIOError:
+                time.sleep(0.005)
+                return b''
+        got = whoami.read_frame(read, timeout=3.0)  # 何も送らずに読むだけ
+        assert got is not None
+        assert word in whoami.describe(*got)
+    finally:
+        p.kill()
+        p.wait()

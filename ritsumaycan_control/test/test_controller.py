@@ -553,3 +553,18 @@ def test_one_board_when_hand_device_id_is_left_out(raw):
     r.sticks = {'left_y': 0.5}
     r.run(0.3)
     assert r.cmds[BASE_ID][1] != 0 and r.cmds[BASE_ID][slots.SLOT_DC] > 0  # 1枚に全部送る（今までどおり）
+
+
+def test_one_board_config_sends_everything_to_212(raw):
+    """1枚構成（env:one）では device_id を 212 にし、hand_device_id は書かない。指令は全部 212 に行く。"""
+    raw['device_id'] = 212
+    del raw['hand_device_id']
+    r = Rig(raw)
+    assert r.c.boards == [212]
+    r.start()
+    r.sticks = {'left_y': 1.0}
+    r.held = {'circle'}
+    r.run(0.3)
+    c = r.cmds[212]
+    assert c[1] != 0 and c[slots.SLOT_DC] > 0 and c[slots.SLOT_FLAGS] & 1  # DAMIAO も DC も同じ基板へ
+    assert '基板:' not in r.c.status(r.now)  # 1枚の時は基板ごとの行を出さない

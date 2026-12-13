@@ -25,6 +25,7 @@ setup(
         'console_scripts': [
             'robot_node = ritsumaycan_control.robot_node:main',
             'fake_board = ritsumaycan_control.fake_board:main',
+            'whoami = ritsumaycan_control.whoami:main',
         ],
     },
 )

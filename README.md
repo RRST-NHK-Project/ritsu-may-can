@@ -24,7 +24,7 @@
 | ROS | ROS 2 Jazzy |
 | 通信 | [ros2can](https://github.com/RRST-NHK-Project/ros2can)（2026-11-07 以降の main） |
 | マイコン | 創機立動基板（XIAO ESP32-S3）2枚（DAMIAO 用と手先用） |
-| ファームの書き込み | PlatformIO |
+| ファームの書き込み | PlatformIO（platform は espressif32@6.12.0 = Arduino コア 2.0.17 に固定） |
 | コントローラ | DualShock 4（Bluetooth） |
 
 > **注意**: `/dev/ttyACM*` を使うには、ユーザーが `dialout` グループに入っている必要があります。`sudo usermod -aG dialout $USER` を実行し、ログインし直してください。
@@ -76,6 +76,20 @@ ls -l /dev/serial/by-id/      # 基板ごとの番号（Espressif_..._XX:XX:...�
 pio run -e base -t upload --upload-port /dev/serial/by-id/<DAMIAO 用の基板>
 pio run -e hand -t upload --upload-port /dev/serial/by-id/<手先用の基板>
 ```
+
+書き込んだら毎回、ros2can を止めたまま、基板が名乗る番号と CAN の状態を読んで、入っているビルドを確かめてください。基板には何も送りません。
+
+```bash
+ros2 run ritsumaycan_control whoami
+```
+
+| 番号 | CAN | 入っているビルド |
+|:---|:---|:---|
+| 211 | 動作中 | `env:base`（DAMIAO 用） |
+| 212 | 停止 | `env:hand`（手先用） |
+| 212 | 動作中 | `env:one`（1枚で全部。基板が壊れた時の予備。`robot.yaml` は `device_id: 212` にし、`hand_device_id` を消す） |
+
+2026-12-13 には、CAN の線がささった基板に `env:hand` が入っていたのに気づかず、配線を長く探しました。
 
 `/dev/ttyACM0`・`1` の番号は差した順で変わるので、`/dev/serial/by-id/` の名前で選んでください。どちらの基板か分からない時は、片方の USB を抜いて、消えた方を見ます。`pio` が見つからない時は、`~/.platformio/penv/bin/pio` を使ってください。
 
@@ -234,7 +248,7 @@ ros2 launch ritsumaycan_control ritsumaycan.launch.py mode:=taiken sim:=$(pwd)/f
 | `ritsumaycan_control/ritsumaycan_control/controller.py` | 始動・停止・手動・半自動の処理（ROS に依存しない） |
 | `firmware/ritsumaycan_211/` | ESP32-S3 のファームウェア（PlatformIO。`env:base` が ID 211、`env:hand` が ID 212） |
 | `firmware/ritsumaycan_211/src/config.hpp` | DAMIAO の ID、速さの上限、DC の電圧の上限、サーボのパルス幅と範囲 |
-| `firmware/ritsumaycan_211/host_sim/` | ファームウェアを PC で動かす模擬環境（`ritsumaycan_sim` が ID 211、`ritsumaycan_sim_hand` が ID 212） |
+| `firmware/ritsumaycan_211/host_sim/` | ファームウェアを PC で動かす模擬環境（`ritsumaycan_sim` が ID 211、`ritsumaycan_sim_hand` が ID 212、`ritsumaycan_sim_one` が1枚で全部の ID 212） |
 | `docs/bringup.md` | 実機の立ち上げ手順（確認の順番と合格の条件） |
 
 ---

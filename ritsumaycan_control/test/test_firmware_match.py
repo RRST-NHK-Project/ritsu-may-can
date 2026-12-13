@@ -47,3 +47,8 @@ def test_dc_slew():
     for a in shipped()['axes'].values():
         if 'dc' in a:
             assert a.get('slew', 30.0) == _define('DC_SLEW_MV_PER_MS')
+
+
+def test_whoami_ids():
+    from ritsumaycan_control import whoami
+    assert (whoami.BASE_ID, whoami.HAND_ID) == (_define('BASE_DEVICE_ID'), _define('HAND_DEVICE_ID'))
